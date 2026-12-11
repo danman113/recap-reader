@@ -1,7 +1,9 @@
-# Recap Reader (0.1, Phase 1)
+# Recap Reader
 
-Local-first ebook reader with a WebGL page curl. Phase 1 covers the reading experience: formats,
-typography, page turning, library, highlights, notes and bookmarks. Phase 2 adds AI quizzes and spaced repetition.
+Local-first ebook reader with a WebGL page curl and an on-device reading tutor. Phase 1 is the reading
+experience (formats, typography, page turning, library, highlights, notes, bookmarks). Phase 2 writes
+multiple-choice questions about what you have read, with a model that runs on your device, and brings them
+back with spaced repetition so you remember the book.
 
 ## Run
 
@@ -14,6 +16,27 @@ npm run build        # type-check + production build into dist/
 Phone testing over plain `http://<lan-ip>` works, but service workers (offline install) need
 HTTPS or localhost. Use `npm run build && npx vite preview --host` behind an HTTPS tunnel, or
 Chrome's `chrome://flags/#unsafely-treat-insecure-origin-as-secure`.
+
+## Quizzes
+
+- **Models (Settings → Quizzes):** Chrome's built-in Gemini Nano (desktop Chrome 148+) or WebLLM (open models
+  on WebGPU, including phones; one-time download of 2–3.4 GB, cached by the browser). Auto prefers Gemini Nano.
+  Nothing you read leaves the device. WebGPU needs HTTPS or localhost.
+- **When questions are written:** in the background, only while the app is open and you have stopped touching
+  the screen for a moment, for chapters before the one you are reading (never spoilers). Recent chapters
+  first, then earlier ones. Highlighted passages get priority. Each question keeps a quote from the book;
+  "Show in book" jumps to it.
+- **Fiction vs non-fiction:** the model classifies each book; correct it from the book's ⋯ menu in the library.
+- **Fiction:** reopening a novel after 8+ hours offers a short recap of the last chapters read.
+- **Non-fiction:** FSRS spaced repetition. Daily review across books (library → Review, up to 20 a day).
+  Cards retire once their stability passes 180 days.
+- The lightbulb in the toolbar starts a recap of the open book any time.
+- `?ai=mock` swaps in a fake model for development and automated tests.
+
+## Deploying
+
+Pushing to `main` builds and deploys to GitHub Pages (`.github/workflows/deploy.yml`; enable Pages with
+source "GitHub Actions"). The build uses relative paths, so it works under `/recap-reader/` or any other path.
 
 ## HTML-in-Canvas
 
@@ -53,10 +76,12 @@ Append `?raster=text` to the URL to force the fallback for comparison.
 | `src/selection.ts` | Selection overlay, handles and highlight popup |
 | `src/library.ts` | Library screen: cover grid, progress, add and remove books |
 | `src/settings.ts` | Fonts, themes, typography settings |
+| `src/ai/` | Gemini Nano and WebLLM backends (WebLLM runs in a worker), quiz settings panel |
+| `src/quiz/` | Question generation, background pipeline, FSRS scheduling, sessions, quiz screen |
 | `src/main.ts` | Reader state, page cache, input, UI |
 
 ## Next
 
-Phase 2: quiz engine. FSRS scheduling, per-chapter background question generation (OpenAI-compatible
-local endpoint, Chrome's built-in Gemini Nano where available, or WebLLM), LLM fiction/non-fiction
-classification, recap quizzes and a daily review queue.
+- Tune prompts against real models on real books (question quality, distractors)
+- Statistics: retention per book, cards retired
+- Export and import of the library and cards

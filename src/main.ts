@@ -6,11 +6,17 @@ import { HtmlInCanvas } from './htmlcanvas';
 import { Spring2D, VelocityTracker } from './gesture';
 import { DEFAULTS, FONTS, THEMES, ensureFont, loadSettings, saveSettings, type Settings, type ThemeId } from './settings';
 import {
-  deleteAnnotation, deleteBook, getFile, lastBookId, listAnnotations, listBooks, loadPosition, markOpened, newId,
-  putAnnotation, saveBook, savePosition, type Annotation, type HighlightColor,
+  allCards, deleteAnnotation, deleteBook, getFile, lastBookId, listAnnotations, listBooks, loadPosition, markOpened, newId,
+  getMeta, putAnnotation, saveBook, savePosition, setGenre, updateCard, type Annotation, type HighlightColor, type QuizCard,
 } from './store';
 import { HIGHLIGHT_COLORS, SelectionUi, highlightFill } from './selection';
 import { Library } from './library';
+import { Ai } from './ai';
+import { mountAiPanel } from './ai/panel';
+import { QuizPipeline } from './quiz/pipeline';
+import { QuizUi } from './quiz/quiz-ui';
+import { recordAnswer } from './quiz/schedule';
+import { RECAP_GAP_MS, countReviewed, dailyCards, dailyCount, lastRead, markRead, recapCards } from './quiz/sessions';
 import { sampleBook } from './sample';
 
 interface Pos { chapter: number; page: number }
@@ -42,6 +48,7 @@ interface Turn {
 }
 
 const ICONS = {
+  quiz: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></svg>',
   bookmark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 3h12v18l-6-5-6 5z"/></svg>',
   bookmarked: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 3h12v18l-6-5-6 5z"/></svg>',
   book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5V5a2 2 0 0 1 2-2h13v16H6.5A2.5 2.5 0 0 0 4 21.5"/><path d="M8 7h7"/></svg>',
@@ -90,6 +97,15 @@ class Reader {
   private sel: { chapter: number; page: number; layout: ChapterLayout; anchor: number; focus: number; existing: Annotation | null } | null = null;
   private selUi!: SelectionUi;
   private tocTab: 'toc' | 'highlights' | 'bookmarks' = 'toc';
+  readonly ai = new Ai();
+  private aiPanelOff?: () => void;
+  readonly pipeline = new QuizPipeline(this.ai, {
+    annotations: () => this.annotations,
+    onCards: (_bookId, chapter, count) => console.info(`[recap] ${count} questions written for chapter ${chapter + 1}`),
+  });
+  private quiz!: QuizUi;
+  /** The quiz on screen is the daily review (counts toward today's limit). */
+  private quizIsDaily = false;
   private frameRequested = false;
   private lastFrame = 0;
   private dpr = Math.min(window.devicePixelRatio || 1, 3);
@@ -114,6 +130,11 @@ class Reader {
         await deleteBook(id);
         if (id === this.bookId) await this.open(sampleBook(), 'sample');
       },
+      review: () => this.startDaily(),
+      genre: async (id, genre) => {
+        await setGenre(id, genre, 'reader');
+        this.pipeline.genreChanged(id, genre);
+      },
       sample: () => { this.open(sampleBook(), 'sample').then(() => this.library.hide()); },
       close: () => this.library.hide(),
     });
@@ -124,6 +145,11 @@ class Reader {
       remove: () => this.removeSelected(),
       dragHandle: (which, x, y) => this.dragHandle(which, x, y),
       handleReleased: () => this.renderSelection(true),
+    });
+    this.quiz = new QuizUi(root, {
+      answered: (card, correct) => this.answered(card, correct),
+      showInBook: (card) => this.showCard(card),
+      closed: () => { if (this.library.isOpen) this.openLibrary(); },
     });
     this.bindInput();
     this.applyTheme();
@@ -143,11 +169,15 @@ class Reader {
     this.clearSelection();
     this.shownLayout = null;
     try { this.annotations = await listAnnotations(id); } catch (err) { console.warn('Could not load annotations', err); this.annotations = []; }
+    this.pipeline.setBook(book, id);
     const saved = loadPosition(id);
     const chapter = Math.min(Math.max(0, saved?.chapter ?? 0), book.chapters.length - 1);
     this.ui.title.innerHTML = `${escapeHtml(book.title)}<small>${escapeHtml(book.author)}</small>`;
     this.pos = { chapter, page: 0 };
+    this.hideRecapPrompt();
+    const away = Date.now() - lastRead(id);
     await this.relayout(saved?.offset ?? 0);
+    if (lastRead(id) && away > RECAP_GAP_MS) this.offerRecap(id);
   }
 
   private geometry() {
@@ -222,6 +252,7 @@ class Reader {
     this.requestFrame();
     this.updateProgress();
     this.persist();
+    this.pipeline.setPosition(p.chapter);
   }
 
   private async viewTextures(p: Pos): Promise<View> {
@@ -311,6 +342,7 @@ class Reader {
       const atEnd = chapter === this.book.chapters.length - 1 && page >= layout.pageCount - (this.spread ? 2 : 1);
       const progress = atEnd ? 1 : Math.min(1, ((this.chapterStarts[chapter] ?? 0) + offset) / this.totalText);
       savePosition(this.bookId, { chapter, offset, progress });
+      markRead(this.bookId);
     });
   }
 
@@ -531,6 +563,10 @@ class Reader {
     const s = this.stage;
     // Long-press selects text here; keep the system menu and native selection out of it.
     s.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Any input postpones background question writing, so it never competes with a page turn.
+    for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel'] as const) {
+      window.addEventListener(type, () => this.pipeline.activity(), { passive: true, capture: true });
+    }
     s.addEventListener('pointerdown', (e) => {
       if (this.pointer) return;
       s.setPointerCapture(e.pointerId);
@@ -587,13 +623,14 @@ class Reader {
         if (e.key === 'Escape') this.library.hide();
         return;
       }
+      if (this.quiz.isOpen) return;
       if (e.key === 'Escape' && this.sel) { this.clearSelection(); return; }
       if ((e.target as HTMLElement)?.closest?.('.sheet')) return;
       if (['ArrowRight', 'PageDown', ' '].includes(e.key)) { e.preventDefault(); this.autoTurn(1); }
       if (['ArrowLeft', 'PageUp'].includes(e.key)) { e.preventDefault(); this.autoTurn(-1); }
     });
     window.addEventListener('wheel', throttle((e: WheelEvent) => {
-      if (this.library.isOpen || (e.target as HTMLElement)?.closest?.('.sheet')) return;
+      if (this.library.isOpen || this.quiz.isOpen || (e.target as HTMLElement)?.closest?.('.sheet')) return;
       const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
       if (Math.abs(d) > 4) this.autoTurn(d > 0 ? 1 : -1);
     }, 380), { passive: true });
@@ -647,7 +684,87 @@ class Reader {
 
   async openLibrary() {
     this.closeSheets();
-    this.library.show(await listBooks());
+    const [books, cards] = await Promise.all([listBooks(), allCards().catch(() => [])]);
+    const counts = new Map<string, number>();
+    for (const c of cards) if (!c.retired) counts.set(c.bookId, (counts.get(c.bookId) ?? 0) + 1);
+    this.library.show(books, counts, await dailyCount().catch(() => 0));
+  }
+
+  // ------------------------------------------------------------------ quizzes
+
+  private async genreOf(bookId: string) {
+    return bookId === 'sample' ? 'nonfiction' : (await getMeta(bookId))?.genre ?? 'nonfiction';
+  }
+
+  /** Recap of the open book, on demand. Explains why when there is nothing to ask yet. */
+  async startRecap() {
+    this.hideRecapPrompt();
+    const cards = await recapCards(this.bookId, this.pos.chapter);
+    if (!cards.length) {
+      const st = await this.ai.status();
+      toast(!this.ai.config.enabled ? 'Quizzes are off. Turn them on in Settings → Quizzes.'
+        : st.state === 'download' ? 'Download a model in Settings → Quizzes to get questions.'
+        : st.state === 'unsupported' ? 'This device can’t run a quiz model. See Settings → Quizzes.'
+        : this.pipeline.status ? 'Still writing questions for the chapters you’ve read…'
+        : 'Questions appear once you finish a chapter.');
+      return;
+    }
+    this.quizIsDaily = false;
+    this.quiz.open((await this.genreOf(this.bookId)) === 'fiction' ? 'The story so far' : 'Recap', cards);
+  }
+
+  async startDaily() {
+    const cards = await dailyCards();
+    if (!cards.length) { toast('Nothing due. Come back tomorrow.'); return; }
+    this.quizIsDaily = true;
+    this.quiz.open('Daily review', cards);
+  }
+
+  private answered(card: QuizCard, correct: boolean) {
+    updateCard(recordAnswer(card, correct)).catch((err) => console.error(err));
+    if (this.quizIsDaily) countReviewed();
+  }
+
+  /** Opens the passage a question came from, switching books if needed. */
+  private async showCard(card: QuizCard) {
+    try {
+      if (card.bookId !== this.bookId) {
+        if (card.bookId === 'sample') await this.open(sampleBook(), 'sample');
+        else await this.openStored(card.bookId);
+      }
+      this.library.hide();
+      await this.goTo(card.chapter, card.start);
+    } catch (err) {
+      toast(`Could not open the book: ${(err as Error).message}`);
+    }
+  }
+
+  private recapPrompt?: HTMLElement;
+
+  /** After a break, offer a short recap of the last chapters read. */
+  private async offerRecap(bookId: string) {
+    const cards = await recapCards(bookId, this.pos.chapter);
+    if (cards.length < 3 || bookId !== this.bookId || this.library.isOpen) return;
+    const fiction = (await this.genreOf(bookId)) === 'fiction';
+    const el = (this.recapPrompt ??= document.createElement('div'));
+    el.className = 'recap-prompt';
+    el.setAttribute('role', 'dialog');
+    el.innerHTML = `
+      <div class="recap-text"><b>${fiction ? 'Pick up the story' : 'Quick recap'}</b>
+        <span>${cards.length} questions on what you read last time</span></div>
+      <button class="recap-later" data-r="later">Not now</button>
+      <button class="recap-go" data-r="go">Start</button>`;
+    el.onclick = (e) => {
+      const r = (e.target as HTMLElement).closest<HTMLElement>('[data-r]')?.dataset.r;
+      if (r === 'go') this.startRecap();
+      if (r) this.hideRecapPrompt();
+    };
+    this.root.appendChild(el);
+    requestAnimationFrame(() => el.classList.add('show'));
+  }
+
+  private hideRecapPrompt() {
+    this.recapPrompt?.classList.remove('show');
   }
 
   // ------------------------------------------------------------------ UI
@@ -658,6 +775,7 @@ class Reader {
       <div class="bar top">
         <button class="icon-btn" data-act="library" aria-label="Library">${ICONS.book}</button>
         <div class="title"></div>
+        <button class="icon-btn" data-act="quiz" aria-label="Quiz me on what I've read">${ICONS.quiz}</button>
         <button class="icon-btn" data-act="bookmark" aria-label="Bookmark this page" aria-pressed="false">${ICONS.bookmark}</button>
         <button class="icon-btn" data-act="toc" aria-label="Contents">${ICONS.toc}</button>
         <button class="icon-btn" data-act="settings" aria-label="Reading settings">Aa</button>
@@ -689,6 +807,7 @@ class Reader {
       if (act === 'settings') this.openSheet('settings');
       if (act === 'toc') this.openSheet('toc');
       if (act === 'bookmark') this.toggleBookmark();
+      if (act === 'quiz') this.startRecap();
       const tab = (e.target as HTMLElement).closest<HTMLElement>('[data-tab]')?.dataset.tab;
       if (tab) { this.tocTab = tab as Reader['tocTab']; this.renderToc(); }
     });
@@ -1020,7 +1139,10 @@ class Reader {
       <div class="row"><label>Theme</label><div class="swatches">${(Object.keys(THEMES) as ThemeId[]).map((id) =>
         `<button data-theme="${id}" class="${id === s.theme ? 'on' : ''}" style="background:${THEMES[id].paper};color:${THEMES[id].ink}" aria-label="${THEMES[id].label}">Aa</button>`).join('')}</div></div>
       <div class="row"><label></label><button class="icon-btn" style="width:auto;padding:0 12px;font:500 13px system-ui" data-reset>Reset to defaults</button></div>
+      <div class="ai-panel"></div>
     `;
+    this.aiPanelOff?.();
+    this.aiPanelOff = mountAiPanel(body.querySelector('.ai-panel')!, this.ai);
     // A mouse wheel only scrolls vertically; turn it sideways over the font row.
     const fonts = body.querySelector<HTMLElement>('.fonts')!;
     fonts.addEventListener('wheel', (e) => {
@@ -1050,7 +1172,7 @@ class Reader {
       update({ [inp.dataset.key!]: v } as Partial<Settings>);
     }));
     body.querySelector<HTMLInputElement>('[data-key=hyphenate]')!.addEventListener('change', (e) => update({ hyphenate: (e.target as HTMLInputElement).checked }));
-    body.querySelectorAll<HTMLButtonElement>('.seg button').forEach((b) => b.addEventListener('click', () => {
+    body.querySelectorAll<HTMLButtonElement>('.seg[data-key] button').forEach((b) => b.addEventListener('click', () => {
       update({ [b.parentElement!.dataset.key!]: b.dataset.v } as Partial<Settings>);
       b.parentElement!.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
     }));
@@ -1141,7 +1263,7 @@ async function boot() {
     // Books exist but none is current (e.g. the last one was removed): start in the library.
     if (!wantSample && (await listBooks()).length) await reader.openLibrary();
   }
-  if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
 }
 
 boot();

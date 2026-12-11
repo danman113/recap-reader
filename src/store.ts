@@ -2,6 +2,7 @@
 // metadata record so the library can list them without parsing every file. Reading positions
 // are tiny and live in localStorage.
 
+import type { Card } from 'ts-fsrs';
 import { loadBook, type Book } from './book';
 
 // Storage keeps the app's original name ("leaf") so books, positions and annotations saved by
@@ -10,6 +11,8 @@ const DB = 'leaf';
 const FILES = 'books';
 const META = 'meta';
 const NOTES = 'annotations';
+const CARDS = 'cards';
+const JOBS = 'jobs';
 
 export interface StoredBook { id: string; name: string; type: string; data: ArrayBuffer; added: number }
 
@@ -21,18 +24,26 @@ export interface BookMeta {
   added: number;
   /** Last time the book was opened; the library is sorted by it. */
   opened: number;
+  /** Decides the quiz style: recaps for fiction, spaced repetition for non-fiction. */
+  genre?: Genre;
+  /** Who set the genre; a reader's correction is never overwritten by the model. */
+  genreBy?: 'ai' | 'reader';
 }
+
+export type Genre = 'fiction' | 'nonfiction';
 
 let dbPromise: Promise<IDBDatabase> | undefined;
 
 function open(): Promise<IDBDatabase> {
   dbPromise ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB, 3);
+    const req = indexedDB.open(DB, 4);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(FILES)) db.createObjectStore(FILES);
       if (!db.objectStoreNames.contains(META)) db.createObjectStore(META);
       if (!db.objectStoreNames.contains(NOTES)) db.createObjectStore(NOTES, { keyPath: 'id' }).createIndex('book', 'bookId');
+      if (!db.objectStoreNames.contains(CARDS)) db.createObjectStore(CARDS, { keyPath: 'id' }).createIndex('book', 'bookId');
+      if (!db.objectStoreNames.contains(JOBS)) db.createObjectStore(JOBS, { keyPath: 'key' }).createIndex('book', 'bookId');
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => { dbPromise = undefined; reject(req.error); };
@@ -55,6 +66,16 @@ function metaFor(rec: StoredBook, book: Book): BookMeta {
   return { id: rec.id, title: book.title, author: book.author, cover: book.cover, added: rec.added, opened: Date.now() };
 }
 
+export async function getMeta(id: string): Promise<BookMeta | undefined> {
+  return done<BookMeta | undefined>((await store(META, 'readonly')).get(id));
+}
+
+export async function setGenre(id: string, genre: Genre, by: 'ai' | 'reader') {
+  const meta = await getMeta(id);
+  if (!meta || (by === 'ai' && meta.genreBy === 'reader')) return;
+  await done((await store(META, 'readwrite')).put({ ...meta, genre, genreBy: by }, id));
+}
+
 /** Stores a newly imported file (or re-imports an existing one) and returns its id. */
 export async function saveBook(file: File, book: Book): Promise<string> {
   const data = await file.arrayBuffer();
@@ -64,7 +85,7 @@ export async function saveBook(file: File, book: Book): Promise<string> {
   const db = await open();
   const t = db.transaction([FILES, META], 'readwrite');
   t.objectStore(FILES).put(rec, id);
-  t.objectStore(META).put(metaFor(rec, book), id);
+  t.objectStore(META).put({ ...metaFor(rec, book), genre: existing?.genre, genreBy: existing?.genreBy }, id);
   await new Promise<void>((resolve, reject) => { t.oncomplete = () => resolve(); t.onerror = () => reject(t.error); });
   localStorage.setItem('leaf.last', id);
   return id;
@@ -73,10 +94,6 @@ export async function saveBook(file: File, book: Book): Promise<string> {
 export async function getFile(id: string): Promise<File | undefined> {
   const rec = await done<StoredBook | undefined>((await store(FILES, 'readonly')).get(id));
   return rec && new File([rec.data], rec.name, { type: rec.type });
-}
-
-async function getMeta(id: string): Promise<BookMeta | undefined> {
-  return done<BookMeta | undefined>((await store(META, 'readonly')).get(id));
 }
 
 /** All books, most recently opened first. Books stored before metadata existed are backfilled. */
@@ -107,13 +124,15 @@ export async function markOpened(id: string) {
 
 export async function deleteBook(id: string) {
   const db = await open();
-  const t = db.transaction([FILES, META, NOTES], 'readwrite');
+  const t = db.transaction([FILES, META, NOTES, CARDS, JOBS], 'readwrite');
   t.objectStore(FILES).delete(id);
   t.objectStore(META).delete(id);
-  const notes = t.objectStore(NOTES);
-  notes.index('book').getAllKeys(id).onsuccess = (e) => {
-    for (const key of (e.target as IDBRequest<IDBValidKey[]>).result) notes.delete(key);
-  };
+  for (const name of [NOTES, CARDS, JOBS]) {
+    const os = t.objectStore(name);
+    os.index('book').getAllKeys(id).onsuccess = (e) => {
+      for (const key of (e.target as IDBRequest<IDBValidKey[]>).result) os.delete(key);
+    };
+  }
   await new Promise<void>((resolve, reject) => { t.oncomplete = () => resolve(); t.onerror = () => reject(t.error); });
   localStorage.removeItem('leaf.pos.' + id);
   if (localStorage.getItem('leaf.last') === id) localStorage.removeItem('leaf.last');
@@ -158,6 +177,72 @@ export async function deleteAnnotation(id: string) {
 
 export function newId() {
   return globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2);
+}
+
+// ---------------------------------------------------------------- quiz cards
+
+/** FSRS memory state of a card. */
+export type CardMemory = Card;
+
+/** A multiple-choice question about a passage the reader has already read. */
+export interface QuizCard {
+  id: string;
+  bookId: string;
+  /** Shown with the question (the daily review mixes books that are not open). */
+  bookTitle?: string;
+  chapterTitle?: string;
+  chapter: number;
+  /** Chapter text offsets of the passage the question comes from, for "show in book". */
+  start: number;
+  end: number;
+  question: string;
+  /** The right answer is `options[answer]`. */
+  options: string[];
+  answer: number;
+  /** The supporting sentence quoted from the book. */
+  quote: string;
+  genre: Genre;
+  created: number;
+  memory: CardMemory;
+  /** Consistently remembered: no longer scheduled. */
+  retired?: boolean;
+  /** Times shown in a recap (fiction cards are not spaced). */
+  shown?: number;
+}
+
+/** Record that a chapter's questions have been written (or why not). */
+export interface ChapterJob {
+  key: string;
+  bookId: string;
+  chapter: number;
+  status: 'done' | 'failed' | 'empty';
+  cards: number;
+  at: number;
+  error?: string;
+}
+
+export async function putCards(cards: QuizCard[], job: ChapterJob) {
+  const db = await open();
+  const t = db.transaction([CARDS, JOBS], 'readwrite');
+  for (const c of cards) t.objectStore(CARDS).put(c);
+  t.objectStore(JOBS).put(job);
+  await new Promise<void>((resolve, reject) => { t.oncomplete = () => resolve(); t.onerror = () => reject(t.error); });
+}
+
+export async function updateCard(card: QuizCard) {
+  await done((await store(CARDS, 'readwrite')).put(card));
+}
+
+export async function cardsFor(bookId: string): Promise<QuizCard[]> {
+  return done<QuizCard[]>((await store(CARDS, 'readonly')).index('book').getAll(bookId));
+}
+
+export async function allCards(): Promise<QuizCard[]> {
+  return done<QuizCard[]>((await store(CARDS, 'readonly')).getAll());
+}
+
+export async function jobsFor(bookId: string): Promise<ChapterJob[]> {
+  return done<ChapterJob[]>((await store(JOBS, 'readonly')).index('book').getAll(bookId));
 }
 
 export function lastBookId(): string | null {

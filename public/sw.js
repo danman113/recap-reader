@@ -1,8 +1,19 @@
-// Minimal offline shell: cache-first for same-origin and Google Fonts, network fallback.
-const CACHE = 'recap-v1';
+// Offline support. The page itself is fetched network-first, so a new deploy shows up on the next
+// visit; hashed build assets and Google Fonts are cache-first (their URLs change when they do).
+// Paths are relative to this file, so the app works under any base path (e.g. GitHub Pages).
+const CACHE = 'recap-v2';
+const SHELL = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/index.html', '/manifest.webmanifest', '/icon.svg'])));
+  e.waitUntil((async () => {
+    const c = await caches.open(CACHE);
+    await c.addAll(SHELL);
+    // The first visit fetched the build's scripts and styles before this worker existed, so
+    // cache the ones the page references now; otherwise the app would not open offline.
+    const html = await (await c.match('./index.html')).text();
+    const assets = [...new Set(html.match(/\.\/assets\/[^"'\s>]+/g) ?? [])];
+    await c.addAll(assets);
+  })());
   self.skipWaiting();
 });
 
@@ -13,25 +24,29 @@ self.addEventListener('activate', (e) => {
   self.clients.claim();
 });
 
+function put(req, res) {
+  if (res.ok || res.type === 'opaque') {
+    const copy = res.clone();
+    caches.open(CACHE).then((c) => c.put(req, copy));
+  }
+  return res;
+}
+
 self.addEventListener('fetch', (e) => {
-  const url = new URL(e.request.url);
-  if (e.request.method !== 'GET') return;
-  const cacheable =
-    url.origin === self.location.origin ||
-    url.host === 'fonts.googleapis.com' ||
-    url.host === 'fonts.gstatic.com';
-  if (!cacheable) return;
-  e.respondWith(
-    caches.match(e.request).then(
-      (hit) =>
-        hit ||
-        fetch(e.request).then((res) => {
-          if (res.ok || res.type === 'opaque') {
-            const copy = res.clone();
-            caches.open(CACHE).then((c) => c.put(e.request, copy));
-          }
-          return res;
-        }).catch(() => caches.match('/index.html')),
-    ),
-  );
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  const sameOrigin = url.origin === self.location.origin;
+  const fonts = url.host === 'fonts.googleapis.com' || url.host === 'fonts.gstatic.com';
+  // Model weights (Hugging Face) are cached by WebLLM itself; leave everything else alone.
+  if (!sameOrigin && !fonts) return;
+
+  if (req.mode === 'navigate') {
+    e.respondWith(
+      fetch(req).then((res) => put(req, res))
+        .catch(() => caches.match(req).then((hit) => hit || caches.match('./index.html'))),
+    );
+    return;
+  }
+  e.respondWith(caches.match(req).then((hit) => hit || fetch(req).then((res) => put(req, res))));
 });

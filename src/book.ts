@@ -250,13 +250,16 @@ function finish(title: string, chapters: Chapter[]): Book {
   };
 }
 
+/** Plain text of a chapter; character offsets match the layout's (and annotations'). */
+export function chapterText(html: string): string {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  return t.content.textContent ?? '';
+}
+
 /** Text length of each chapter, in the same units as the layout's character offsets. */
 export function chapterTextLengths(book: Book): number[] {
-  const t = document.createElement('template');
-  return book.chapters.map((c) => {
-    t.innerHTML = c.html;
-    return t.content.textContent?.length ?? 0;
-  });
+  return book.chapters.map((c) => chapterText(c.html).length);
 }
 
 // ---------------------------------------------------------------- helpers

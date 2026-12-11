@@ -1,10 +1,14 @@
-import { loadPosition, type BookMeta } from './store';
+import { loadPosition, type BookMeta, type Genre } from './store';
 
 export interface LibraryActions {
   open(id: string): void;
   add(file: File): void;
   remove(id: string): Promise<void>;
+  /** The reader corrected a book's genre. */
+  genre(id: string, genre: Genre): Promise<void>;
   sample(): void;
+  /** Start the daily review. */
+  review(): void;
   /** Close and go back to the open book. */
   close(): void;
 }
@@ -22,6 +26,7 @@ export class Library {
   private file: HTMLInputElement;
   private coverUrls: string[] = [];
   private books: BookMeta[] = [];
+  private questions = new Map<string, number>();
 
   constructor(parent: HTMLElement, private actions: LibraryActions) {
     this.el = document.createElement('section');
@@ -31,6 +36,7 @@ export class Library {
       <header class="lib-bar">
         <button class="icon-btn" data-act="back" aria-label="Back to book">${ICON_BACK}</button>
         <h1>Library</h1>
+        <button class="lib-review" data-act="review" hidden></button>
         <button class="icon-btn" data-act="add" aria-label="Add book">${ICON_PLUS}</button>
       </header>
       <div class="lib-grid"></div>
@@ -49,8 +55,13 @@ export class Library {
 
   get isOpen() { return this.el.classList.contains('open'); }
 
-  show(books: BookMeta[]) {
+  show(books: BookMeta[], questions = new Map<string, number>(), due = 0) {
     this.books = books;
+    this.questions = questions;
+    const review = this.el.querySelector<HTMLElement>('.lib-review')!;
+    review.hidden = due === 0;
+    review.textContent = `Review · ${due}`;
+    review.setAttribute('aria-label', `Daily review: ${due} question${due === 1 ? '' : 's'} due`);
     this.render();
     this.el.classList.add('open');
   }
@@ -85,6 +96,10 @@ export class Library {
       } else {
         cover = `<div class="lib-gen" style="--hue:${hue(b.title)}"><span>${esc(b.title)}</span><small>${esc(b.author)}</small></div>`;
       }
+      const n = this.questions.get(b.id) ?? 0;
+      const meta = [b.genre === 'fiction' ? 'Fiction' : b.genre === 'nonfiction' ? 'Non-fiction' : '', n ? `${n} question${n === 1 ? '' : 's'}` : '']
+        .filter(Boolean).join(' · ');
+      const tick = (g: Genre) => (b.genre === g ? ' ✓' : '');
       return `
         <article class="lib-book" data-id="${esc(b.id)}">
           <button class="lib-cover" data-act="open" aria-label="Open ${esc(b.title)}">${cover}</button>
@@ -94,10 +109,14 @@ export class Library {
               <div class="lib-author">${esc(b.author)}</div>
             </div>
             <button class="lib-more" data-act="menu" aria-label="More options for ${esc(b.title)}">${ICON_MORE}</button>
-            <div class="lib-menu" hidden><button data-act="delete">Remove from library</button></div>
+            <div class="lib-menu" hidden>
+              <button data-act="genre" data-v="fiction">Fiction${tick('fiction')}</button>
+              <button data-act="genre" data-v="nonfiction">Non-fiction${tick('nonfiction')}</button>
+              <button data-act="delete" class="danger">Remove from library</button>
+            </div>
           </div>
           <div class="lib-progress" title="${pct}% read"><i style="width:${pct}%"></i></div>
-          <div class="lib-pct">${pct ? `${pct}%` : 'New'}</div>
+          <div class="lib-pct">${pct ? `${pct}%` : 'New'}${meta ? ` · ${meta}` : ''}</div>
         </article>`;
     }).join('') + `<button class="lib-sample" data-act="sample">Open the sample book</button>`;
   }
@@ -112,12 +131,23 @@ export class Library {
       case 'back': this.actions.close(); break;
       case 'add': this.pickFile(); break;
       case 'sample': this.actions.sample(); break;
+      case 'review': this.actions.review(); break;
       case 'open': if (id) this.actions.open(id); break;
       case 'menu': {
         const menu = btn!.closest('.lib-book')!.querySelector<HTMLElement>('.lib-menu')!;
         const wasOpen = !menu.hidden;
         this.closeMenus();
         menu.hidden = wasOpen;
+        break;
+      }
+      case 'genre': {
+        const g = btn!.dataset.v as Genre;
+        const book = this.books.find((b) => b.id === id);
+        if (!book) break;
+        await this.actions.genre(book.id, g);
+        book.genre = g;
+        book.genreBy = 'reader';
+        this.render();
         break;
       }
       case 'delete': {
