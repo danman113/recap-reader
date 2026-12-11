@@ -702,15 +702,26 @@ class Reader {
     const cards = await recapCards(this.bookId, this.pos.chapter);
     if (!cards.length) {
       const st = await this.ai.status();
-      toast(!this.ai.config.enabled ? 'Quizzes are off. Turn them on in Settings → Quizzes.'
-        : st.state === 'download' ? 'Download a model in Settings → Quizzes to get questions.'
-        : st.state === 'unsupported' ? 'This device can’t run a quiz model. See Settings → Quizzes.'
-        : this.pipeline.status ? 'Still writing questions for the chapters you’ve read…'
-        : 'Questions appear once you finish a chapter.');
+      // Problems with the model point to the Quizzes settings, with a button that opens them.
+      const fix = !this.ai.config.enabled ? `Quizzes are off. Turn them on under ${SETTINGS_ICON} › Quizzes.`
+        : st.state === 'download' ? `Download a quiz model under ${SETTINGS_ICON} › Quizzes.`
+        : st.state === 'unsupported' ? `This device can’t run the chosen model. See ${SETTINGS_ICON} › Quizzes.`
+        : '';
+      if (fix) toast(fix, { html: true, action: { label: 'Open', run: () => this.openQuizSettings() } });
+      else toast(this.pipeline.status ? 'Still writing questions for the chapters you’ve read…' : 'Questions appear once you finish a chapter.');
       return;
     }
     this.quizIsDaily = false;
     this.quiz.open((await this.genreOf(this.bookId)) === 'fiction' ? 'The story so far' : 'Recap', cards);
+  }
+
+  /** Opens the settings sheet scrolled to the Quizzes section. */
+  private openQuizSettings() {
+    this.openSheet('settings');
+    // Jump straight there; a smooth scroll fights the sheet's slide-in animation.
+    const sheet = this.ui.root.querySelector<HTMLElement>('[data-sheet=settings]')!;
+    const panel = sheet.querySelector<HTMLElement>('.ai-panel');
+    if (panel) sheet.scrollTop = panel.offsetTop - 8;
   }
 
   async startDaily() {
@@ -1156,7 +1167,12 @@ class Reader {
     };
     fonts.addEventListener('scroll', updateFade, { passive: true });
     requestAnimationFrame(() => {
-      fonts.querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      // Bring the selected font into view sideways only; scrollIntoView would also scroll the sheet.
+      const on = fonts.querySelector<HTMLElement>('.on');
+      if (on) {
+        const f = fonts.getBoundingClientRect(), b = on.getBoundingClientRect();
+        if (b.left < f.left || b.right > f.right) fonts.scrollLeft += b.left - f.left - (f.width - b.width) / 2;
+      }
       updateFade();
     });
     const relayout = debounce(() => this.relayout(), 220);
@@ -1238,14 +1254,29 @@ function escapeHtml(s: string) {
 }
 
 let toastTimer: ReturnType<typeof setTimeout>;
-function toast(msg: string) {
+/** Short message at the bottom. `html` must be trusted markup; `action` adds a button. */
+function toast(msg: string, opts: { html?: boolean; action?: { label: string; run: () => void } } = {}) {
   let el = document.querySelector<HTMLDivElement>('.toast');
-  if (!el) { el = document.createElement('div'); el.className = 'toast'; document.body.appendChild(el); }
-  el.textContent = msg;
+  if (!el) { el = document.createElement('div'); el.className = 'toast'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+  const text = document.createElement('span');
+  if (opts.html) text.innerHTML = msg; else text.textContent = msg;
+  el.replaceChildren(text);
+  if (opts.action) {
+    const b = document.createElement('button');
+    b.className = 'toast-action';
+    b.textContent = opts.action.label;
+    const run = opts.action.run;
+    b.addEventListener('click', () => { el!.classList.remove('show'); run(); });
+    el.appendChild(b);
+  }
+  el.classList.toggle('has-action', !!opts.action);
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el!.classList.remove('show'), 1800);
+  toastTimer = setTimeout(() => el!.classList.remove('show'), opts.action ? 4500 : 1800);
 }
+
+/** The settings button as it looks in the toolbar, for use inside messages. */
+const SETTINGS_ICON = '<span class="toast-aa" aria-label="Settings">Aa</span>';
 
 // ------------------------------------------------------------------ boot
 
