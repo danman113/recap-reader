@@ -1,6 +1,6 @@
 {
-  "name": "Leaf Reader",
-  "short_name": "Leaf",
+  "name": "Recap Reader",
+  "short_name": "Recap",
   "start_url": "/",
   "display": "standalone",
   "orientation": "any",

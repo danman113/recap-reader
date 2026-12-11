@@ -4,6 +4,8 @@
 
 import { loadBook, type Book } from './book';
 
+// Storage keeps the app's original name ("leaf") so books, positions and annotations saved by
+// earlier builds are still found.
 const DB = 'leaf';
 const FILES = 'books';
 const META = 'meta';

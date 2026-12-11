@@ -58,7 +58,7 @@ export const DEFAULTS: Settings = {
   pages: 'auto',
 };
 
-const KEY = 'leaf.settings';
+const KEY = 'leaf.settings';   // original app name, kept so saved settings survive
 
 export function loadSettings(): Settings {
   try {

@@ -1,4 +1,4 @@
-# Leaf Reader (0.1, Phase 1)
+# Recap Reader (0.1, Phase 1)
 
 Local-first ebook reader with a WebGL page curl. Phase 1 covers the reading experience: formats,
 typography, page turning, library, highlights, notes and bookmarks. Phase 2 adds AI quizzes and spaced repetition.

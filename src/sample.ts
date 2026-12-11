@@ -15,7 +15,7 @@ const FIGURE = 'data:image/svg+xml;utf8,' + encodeURIComponent(`<svg xmlns="http
 
 const HTML = `
 <h1>On Reading Slowly</h1>
-<p class="lede">A short sample book bundled with Leaf so there is always something to turn. Open your own EPUB, HTML or text file from the toolbar whenever you like.</p>
+<p class="lede">A short sample book bundled with Recap so there is always something to turn. Open your own EPUB, HTML or text file from the toolbar whenever you like.</p>
 
 <h2>Chapter One: The Weight of a Page</h2>
 <p>There is a particular pleasure in the moment just before a page turns. The eye has reached the last line, the mind is already leaning forward, and the hand moves almost on its own. Good reading software should honour that moment rather than interrupt it. A page that follows the finger, bends where the finger bends, and settles with the momentum the finger gave it feels less like an interface and more like paper.</p>
@@ -48,6 +48,6 @@ const HTML = `
 export function sampleBook(): Book {
   const book = loadHtml(HTML, 'On Reading Slowly');
   book.title = 'On Reading Slowly';
-  book.author = 'Leaf';
+  book.author = 'Recap';
   return book;
 }

@@ -1129,7 +1129,7 @@ function toast(msg: string) {
 
 async function boot() {
   const reader = new Reader(document.getElementById('app')!);
-  (window as unknown as { leaf: Reader }).leaf = reader;
+  (window as unknown as { recap: Reader }).recap = reader;
   const wantSample = new URLSearchParams(location.search).has('sample');
   const lastId = wantSample ? null : lastBookId();
   let opened = false;
