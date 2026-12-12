@@ -1,4 +1,5 @@
 import { loadPosition, type BookMeta, type Genre } from './store';
+import { SITES, type StorySite } from './story';
 
 export interface LibraryActions {
   open(id: string): void;
@@ -11,12 +12,15 @@ export interface LibraryActions {
   review(): void;
   /** Close and go back to the open book. */
   close(): void;
+  /** Open the story-site browser on a site (Android app only; the button is hidden without this). */
+  browse?(site: StorySite): void;
 }
 
 const ACCEPT = '.epub,.html,.htm,.xhtml,.txt,application/epub+zip,text/html,text/plain';
 
 const ICON_PLUS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
 const ICON_BACK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>';
+const ICON_GLOBE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg>';
 const ICON_MORE = '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
 
 /** Full-screen grid of stored books, drawn over the reader. */
@@ -37,6 +41,12 @@ export class Library {
         <button class="icon-btn" data-act="back" aria-label="Back to book">${ICON_BACK}</button>
         <h1>Library</h1>
         <button class="lib-review" data-act="review" hidden></button>
+        <div class="lib-browse"${actions.browse ? '' : ' hidden'}>
+          <button class="icon-btn" data-act="sites" aria-label="Browse story sites">${ICON_GLOBE}</button>
+          <div class="lib-menu" hidden>
+            ${(Object.keys(SITES) as StorySite[]).map((k) => `<button data-act="browse" data-site="${k}">${esc(SITES[k].name)}</button>`).join('')}
+          </div>
+        </div>
         <button class="icon-btn" data-act="add" aria-label="Add book">${ICON_PLUS}</button>
       </header>
       <div class="lib-grid"></div>
@@ -126,10 +136,18 @@ export class Library {
     const btn = target.closest<HTMLElement>('[data-act]');
     const act = btn?.dataset.act;
     const id = target.closest<HTMLElement>('.lib-book')?.dataset.id;
-    if (act !== 'menu') this.closeMenus();
+    if (act !== 'menu' && act !== 'sites') this.closeMenus();
     switch (act) {
       case 'back': this.actions.close(); break;
       case 'add': this.pickFile(); break;
+      case 'sites': {
+        const menu = btn!.parentElement!.querySelector<HTMLElement>('.lib-menu')!;
+        const wasOpen = !menu.hidden;
+        this.closeMenus();
+        menu.hidden = wasOpen;
+        break;
+      }
+      case 'browse': this.actions.browse?.(btn!.dataset.site as StorySite); break;
       case 'sample': this.actions.sample(); break;
       case 'review': this.actions.review(); break;
       case 'open': if (id) this.actions.open(id); break;

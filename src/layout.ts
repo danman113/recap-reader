@@ -16,20 +16,31 @@ export interface PageGeometry {
   contentW: number;
   contentH: number;
   gap: number;         // gap between CSS columns
+  /** Strips at the top and bottom covered by the status and navigation bars (edge-to-edge Android). */
+  safeTop: number;
+  safeBottom: number;
 }
 
-export function computeGeometry(width: number, height: number, s: Settings): PageGeometry {
+export function computeGeometry(width: number, height: number, s: Settings, safe = { top: 0, bottom: 0 }): PageGeometry {
   const contentW = Math.max(160, Math.min(width - s.marginX * 2, s.maxLineWidth));
+  const safeTop = Math.round(safe.top), safeBottom = Math.round(safe.bottom);
+  // The header and footer sit in these margins, inside the part of the page no bar covers.
   const top = Math.round(Math.max(40, s.fontSize * 2.4));
   const bottom = Math.round(Math.max(44, s.fontSize * 2.6));
   return {
     width, height,
     contentX: Math.round((width - contentW) / 2),
-    contentY: top,
+    contentY: safeTop + top,
     contentW: Math.floor(contentW),
-    contentH: Math.floor(height - top - bottom),
+    contentH: Math.floor(height - safeTop - top - bottom - safeBottom),
     gap: 64,
+    safeTop, safeBottom,
   };
+}
+
+/** Height of the footer margin: below the text, above the navigation bar. */
+export function footerHeight(g: PageGeometry) {
+  return g.height - g.safeBottom - g.contentY - g.contentH;
 }
 
 /** CSS for the flow container; shared by the measuring host and the HTML-in-Canvas page view. */
@@ -330,7 +341,7 @@ export function rasterizePage(
 
   drawChrome(ctx, layout, chrome);
   if (marks?.bookmark) {
-    const rb = ribbon(g.width);
+    const rb = ribbon(g.width, g.safeTop);
     ctx.fillStyle = BOOKMARK_COLOR;
     ctx.beginPath();
     ctx.moveTo(rb.x, 0); ctx.lineTo(rb.x + rb.w, 0); ctx.lineTo(rb.x + rb.w, rb.h);
@@ -379,9 +390,9 @@ export function rasterizePage(
 
 export const BOOKMARK_COLOR = '#c2453a';
 
-/** Bookmark ribbon hanging from the top edge, in page coordinates. */
-export function ribbon(pageWidth: number) {
-  return { x: pageWidth - 46, w: 18, h: 34, notch: 7 };
+/** Bookmark ribbon hanging from the top edge (longer by the status bar it hangs behind), in page coordinates. */
+export function ribbon(pageWidth: number, safeTop = 0) {
+  return { x: pageWidth - 46, w: 18, h: 34 + safeTop, notch: 7 };
 }
 
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -398,8 +409,8 @@ function drawChrome(ctx: CanvasRenderingContext2D, layout: ChapterLayout, chrome
   ctx.fillStyle = layout.theme.muted;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(ellipsize(ctx, chrome.header, g.contentW), g.width / 2, g.contentY / 2 + 2);
-  ctx.fillText(chrome.footer, g.width / 2, g.height - (g.height - g.contentY - g.contentH) / 2 - 2);
+  ctx.fillText(ellipsize(ctx, chrome.header, g.contentW), g.width / 2, g.safeTop + (g.contentY - g.safeTop) / 2 + 2);
+  ctx.fillText(chrome.footer, g.width / 2, g.height - g.safeBottom - footerHeight(g) / 2 - 2);
   ctx.textAlign = 'start';
 }
 

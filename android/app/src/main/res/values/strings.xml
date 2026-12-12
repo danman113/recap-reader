@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Recap Reader</string>
+    <string name="title_activity_main">Recap Reader</string>
+    <string name="package_name">com.danman113.recapreader</string>
+    <string name="custom_url_scheme">com.danman113.recapreader</string>
+</resources>

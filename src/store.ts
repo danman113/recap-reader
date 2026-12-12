@@ -4,6 +4,7 @@
 
 import type { Card } from 'ts-fsrs';
 import { loadBook, type Book } from './book';
+import type { StorySource } from './story';
 
 // Storage keeps the app's original name ("leaf") so books, positions and annotations saved by
 // earlier builds are still found.
@@ -26,8 +27,10 @@ export interface BookMeta {
   opened: number;
   /** Decides the quiz style: recaps for fiction, spaced repetition for non-fiction. */
   genre?: Genre;
-  /** Who set the genre; a reader's correction is never overwritten by the model. */
-  genreBy?: 'ai' | 'reader';
+  /** Who set the genre; the model never overwrites the reader's correction or a story site's. */
+  genreBy?: 'ai' | 'reader' | 'site';
+  /** Where a story from a story site came from, for checking for new chapters. */
+  source?: StorySource;
 }
 
 export type Genre = 'fiction' | 'nonfiction';
@@ -72,20 +75,35 @@ export async function getMeta(id: string): Promise<BookMeta | undefined> {
 
 export async function setGenre(id: string, genre: Genre, by: 'ai' | 'reader') {
   const meta = await getMeta(id);
-  if (!meta || (by === 'ai' && meta.genreBy === 'reader')) return;
+  if (!meta || (by === 'ai' && meta.genreBy && meta.genreBy !== 'ai')) return;
   await done((await store(META, 'readwrite')).put({ ...meta, genre, genreBy: by }, id));
 }
 
 /** Stores a newly imported file (or re-imports an existing one) and returns its id. */
-export async function saveBook(file: File, book: Book): Promise<string> {
+export interface SaveOptions {
+  /** Store under this id instead of the hash of the bytes (stories keep their id as they grow). */
+  id?: string;
+  source?: StorySource;
+  /** Genre known up front (story sites are fiction); the reader's own choice still wins. */
+  genre?: Genre;
+}
+
+export async function saveBook(file: File, book: Book, opts: SaveOptions = {}): Promise<string> {
   const data = await file.arrayBuffer();
-  const id = await hash(data);
+  const id = opts.id ?? await hash(data);
   const existing = await getMeta(id);
   const rec: StoredBook = { id, name: file.name, type: file.type, data, added: existing?.added ?? Date.now() };
+  const keepGenre = existing?.genreBy === 'reader' || !opts.genre;
+  const meta: BookMeta = {
+    ...metaFor(rec, book),
+    genre: keepGenre ? existing?.genre : opts.genre,
+    genreBy: keepGenre ? existing?.genreBy : 'site',
+    source: opts.source ?? existing?.source,
+  };
   const db = await open();
   const t = db.transaction([FILES, META], 'readwrite');
   t.objectStore(FILES).put(rec, id);
-  t.objectStore(META).put({ ...metaFor(rec, book), genre: existing?.genre, genreBy: existing?.genreBy }, id);
+  t.objectStore(META).put(meta, id);
   await new Promise<void>((resolve, reject) => { t.oncomplete = () => resolve(); t.onerror = () => reject(t.error); });
   localStorage.setItem('leaf.last', id);
   return id;

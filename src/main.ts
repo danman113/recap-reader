@@ -1,5 +1,5 @@
 import './style.css';
-import { chapterTextLengths, loadBook, type Book } from './book';
+import { chapterTextLengths, loadBook, loadStory, type Book } from './book';
 import { ChapterLayout, computeGeometry, rasterizePage, type PageChrome, type PageMarks, type Rect } from './layout';
 import { CurlRenderer, foldFromDrag, type FlatPage, type Fold, type Sheet } from './curl';
 import { HtmlInCanvas } from './htmlcanvas';
@@ -19,6 +19,13 @@ import { recordAnswer } from './quiz/schedule';
 import { RECAP_GAP_MS, countReviewed, dailyCards, dailyCount, lastRead, markRead, recapCards } from './quiz/sessions';
 import { sampleBook } from './sample';
 import { enableSheetDrag } from './sheet-drag';
+import { barsForPaper, isNative, onBackButton } from './native';
+import { StoryBrowser, canBrowseStories } from './storyweb';
+import { StoryCapture, type CaptureBrowser } from './capture';
+import {
+  ALL_STORY_ORIGINS, SITES, mergeStory, parseStory, parseStoryMessage, storyAt, storyBookId, storyFile, storySource,
+  type StoryChapter, type StoryInfo,
+} from './story';
 
 interface Pos { chapter: number; page: number }
 
@@ -105,6 +112,40 @@ class Reader {
     onCards: (_bookId, chapter, count) => console.info(`[recap] ${count} questions written for chapter ${chapter + 1}`),
   });
   private quiz!: QuizUi;
+  /** fanfiction.net in a real WebView (Android app only). */
+  private stories = canBrowseStories ? new StoryBrowser(ALL_STORY_ORIGINS, {
+    page: (url) => this.storyPageLoaded(url),
+    action: () => this.storyAction(),
+    message: (data, origin) => this.receiveStoryMessage(data, origin),
+  }) : null;
+  /** Where story downloads run: the story browser, or a stand-in in tests. */
+  captureBrowser: CaptureBrowser | null = this.stories;
+  readonly capture = new StoryCapture({
+    browser: {
+      evaluate: (script) => this.need(this.captureBrowser).evaluate(script),
+      solve: (url) => this.need(this.captureBrowser).solve(url),
+    },
+    storedChapters: async (site, storyId) => (await getMeta(storyBookId(site, storyId)))?.source?.fetchedChapters ?? 0,
+    save: (info, chapters, open) => this.importStoryChapters(info, chapters, open),
+    status: (text, notify) => {
+      this.stories?.setBanner(text).catch(() => {});
+      if (notify) toast(text);
+    },
+    failed: (text, outline) => {
+      console.warn('[stories]', text, outline);
+      this.storyOutline = outline || null;
+      toast(text);
+      const b = this.stories;
+      if (!b) return;
+      b.setBanner(outline ? `${text}. Tap "Copy details" and paste them into the chat.` : text).catch(() => {});
+      b.setAction(outline ? 'Copy details' : undefined).catch(() => {});
+      b.show().catch(() => {});
+    },
+  });
+  /** Outline of a page the capture could not read, for "Copy details". */
+  private storyOutline: string | null = null;
+  /** Story imports run one at a time, so batches of chapters can't overwrite each other. */
+  private storyQueue: Promise<unknown> = Promise.resolve();
   /** The quiz on screen is the daily review (counts toward today's limit). */
   private quizIsDaily = false;
   private frameRequested = false;
@@ -138,6 +179,9 @@ class Reader {
       },
       sample: () => { this.open(sampleBook(), 'sample').then(() => this.library.hide()); },
       close: () => this.library.hide(),
+      browse: this.stories ? (site) => {
+        this.stories!.browse(SITES[site].home).catch((err) => toast(`Could not open ${SITES[site].name}: ${(err as Error).message}`));
+      } : undefined,
     });
     this.selUi = new SelectionUi(root, {
       color: (c) => this.applyHighlight(c),
@@ -155,6 +199,7 @@ class Reader {
     this.bindInput();
     this.applyTheme();
     window.addEventListener('resize', debounce(() => this.relayout(), 150));
+    this.watchSafeArea();
   }
 
   // ------------------------------------------------------------------ book & layout
@@ -163,10 +208,7 @@ class Reader {
     this.book?.dispose();
     this.book = book;
     this.bookId = id;
-    this.chapterStarts = [];
-    let total = 0;
-    for (const n of chapterTextLengths(book)) { this.chapterStarts.push(total); total += n; }
-    this.totalText = Math.max(1, total);
+    this.measureBook();
     this.clearSelection();
     this.shownLayout = null;
     try { this.annotations = await listAnnotations(id); } catch (err) { console.warn('Could not load annotations', err); this.annotations = []; }
@@ -181,9 +223,120 @@ class Reader {
     if (lastRead(id) && away > RECAP_GAP_MS) this.offerRecap(id);
   }
 
+  /** Where each chapter starts in the whole book's text, for progress. */
+  private measureBook() {
+    this.chapterStarts = [];
+    let total = 0;
+    for (const n of chapterTextLengths(this.book)) { this.chapterStarts.push(total); total += n; }
+    this.totalText = Math.max(1, total);
+  }
+
+  // ------------------------------------------------------------------ stories (story.ts)
+
+  /**
+   * A message from the capture script in the story browser. Public so tests can stand in for the
+   * Android bridge. Untrusted: parseStoryMessage checks it, and chapter markup is sanitized on load.
+   */
+  receiveStoryMessage(data: string, origin: string) {
+    try { this.capture.receive(parseStoryMessage(data, origin)); } catch (err) { console.warn('[stories] ignored message', err); }
+  }
+
+  private need<T>(v: T | null): T {
+    if (!v) throw new Error('The story browser is only in the Android app');
+    return v;
+  }
+
+  /** A page finished loading in the story browser: offer to download stories. */
+  private storyPageLoaded(url: string) {
+    const b = this.stories!;
+    this.storyOutline = null;
+    const at = storyAt(url);
+    if (!this.capture.downloading) b.setBanner().catch(() => {});
+    b.setAction(at && this.capture.downloading !== storyBookId(at.site, at.storyId) ? 'Download' : undefined).catch(() => {});
+  }
+
+  /** The story browser's top-bar button: download the story on screen, or copy a failure's details. */
+  private storyAction() {
+    const b = this.stories!;
+    if (this.storyOutline) {
+      b.copy(this.storyOutline).then(() => b.setBanner('Copied. Paste it into the chat.')).catch(() => {});
+      return;
+    }
+    const at = storyAt(b.url);
+    if (!at || this.capture.downloading === storyBookId(at.site, at.storyId)) return;
+    b.setAction().catch(() => {});
+    this.capture.start(at.site, at.storyId, true);
+  }
+
+  /**
+   * Adds fetched chapters to the stored story (creating it on the first batch) and shows them. The id
+   * comes from the site's story id, so highlights, quizzes and the reading position stay with the story.
+   * A new story opens on its first batch; later batches, and updates to a story that is not open, are
+   * saved without taking the reader away from what they are reading, unless `open` says otherwise.
+   */
+  importStoryChapters(info: StoryInfo, chapters: Map<number, StoryChapter>, open?: boolean): Promise<void> {
+    const run = async () => {
+      const id = storyBookId(info.site, info.storyId);
+      const stored = await getFile(id);
+      const old = stored ? parseStory(await stored.text()) : undefined;
+      const story = mergeStory(old, info, chapters);
+      if (!story.chapters.length) return;
+      const file = storyFile(story);
+      const book = loadStory(await file.text());
+      await saveBook(file, book, { id, source: storySource(story), genre: 'fiction' });
+      if (this.bookId === id) {
+        if (Math.min(...chapters.keys()) >= this.book.chapters.length) this.appendChapters(book);
+        // An earlier chapter changed: reload, which keeps the reading position.
+        else await this.open(book, id);
+      } else if (open ?? !old) {
+        // Start reading while the rest download in the (now hidden) story browser.
+        await this.open(book, id);
+        this.library.hide();
+        await this.stories?.close();
+        toast(story.title);
+      }
+    };
+    const job = this.storyQueue.then(run);
+    this.storyQueue = job.catch(() => {});
+    return job;
+  }
+
+  /** New chapters at the end of the open book, without disturbing the page on screen. */
+  private appendChapters(book: Book) {
+    const n = this.book.chapters.length;
+    this.book.chapters.push(...book.chapters.slice(n));
+    this.book.toc.push(...book.toc.slice(n));
+    this.measureBook();
+    this.updateProgress();
+  }
+
   private geometry() {
     const W = window.innerWidth;
-    return computeGeometry(this.spread ? Math.floor(W / 2) : W, window.innerHeight, this.settings);
+    return computeGeometry(this.spread ? Math.floor(W / 2) : W, window.innerHeight, this.settings, this.safe);
+  }
+
+  /** Status and navigation bar heights the pages keep clear of (the app draws edge to edge on Android). */
+  private safe = { top: 0, bottom: 0 };
+
+  /**
+   * Measures the bars through an invisible element sized by the --safe-top/--safe-bottom CSS variables
+   * (style.css), and lays out again whenever they change: Capacitor sets them after load and on rotation.
+   */
+  private watchSafeArea() {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:var(--safe-top);padding-bottom:var(--safe-bottom);visibility:hidden;pointer-events:none;box-sizing:content-box';
+    document.body.appendChild(probe);
+    const read = () => {
+      const cs = getComputedStyle(probe);
+      const next = { top: parseFloat(cs.height) || 0, bottom: parseFloat(cs.paddingBottom) || 0 };
+      if (next.top === this.safe.top && next.bottom === this.safe.bottom) return false;
+      this.safe = next;
+      return true;
+    };
+    read();
+    const later = debounce(() => { if (read() && this.book) this.relayout(); }, 100);
+    // The border box holds both: the height is the top bar, the padding the bottom one.
+    new ResizeObserver(later).observe(probe, { box: 'border-box' });
   }
 
   private wantSpread() {
@@ -837,6 +990,15 @@ class Reader {
     this.ui.root.querySelector('.sheet-backdrop')!.classList.add('open');
   }
 
+  /** Android back button: closes the topmost open thing. False when nothing was open. */
+  back(): boolean {
+    if (this.quiz.isOpen) { this.quiz.close(); return true; }
+    if (this.ui.root.querySelector('.sheet.open')) { this.closeSheets(); return true; }
+    if (this.sel) { this.clearSelection(); return true; }
+    if (this.library.isOpen) { this.library.hide(); return true; }
+    return false;
+  }
+
   private closeSheets() {
     this.ui.root.querySelectorAll('.sheet.open,.sheet-backdrop.open').forEach((el) => el.classList.remove('open'));
   }
@@ -1216,6 +1378,7 @@ class Reader {
     r.setProperty('--ui-ink', t.uiInk);
     r.setProperty('--muted', t.muted);
     document.querySelector('meta[name=theme-color]')?.setAttribute('content', t.paper);
+    barsForPaper(t.paper);
   }
 
   private async updateProgress() {
@@ -1296,7 +1459,9 @@ async function boot() {
     // Books exist but none is current (e.g. the last one was removed): start in the library.
     if (!wantSample && (await listBooks()).length) await reader.openLibrary();
   }
-  if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
+  onBackButton(() => reader.back());
+  // The Android app ships its files inside the APK, so it needs no offline cache.
+  if (import.meta.env.PROD && !isNative && 'serviceWorker' in navigator) navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
 }
 
 boot();

@@ -1,5 +1,5 @@
 import type { ChapterLayout, PageChrome, PageMarks } from './layout';
-import { BOOKMARK_COLOR, flowStyle, ribbon } from './layout';
+import { BOOKMARK_COLOR, flowStyle, footerHeight, ribbon } from './layout';
 import { fontStack } from './settings';
 
 /**
@@ -101,8 +101,9 @@ export class HtmlInCanvas {
     const t = layout.theme;
     const chromeCss = `position:absolute;left:0;right:0;text-align:center;font:400 ${Math.max(11, Math.round(s.fontSize * 0.62))}px ${fontStack(s.font)};color:${t.muted};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 ${g.contentX}px;`;
     this.page.style.cssText = `position:absolute;left:0;top:0;width:${g.width}px;height:${g.height}px;background:${t.paper};overflow:hidden;pointer-events:none;user-select:none;-webkit-user-select:none;`;
-    this.header!.style.cssText = chromeCss + `top:0;height:${g.contentY}px;line-height:${g.contentY + 4}px;`;
-    this.footer!.style.cssText = chromeCss + `bottom:0;height:${g.height - g.contentY - g.contentH}px;line-height:${g.height - g.contentY - g.contentH - 4}px;`;
+    const headerH = g.contentY - g.safeTop, footerH = footerHeight(g);
+    this.header!.style.cssText = chromeCss + `top:${g.safeTop}px;height:${headerH}px;line-height:${headerH + 4}px;`;
+    this.footer!.style.cssText = chromeCss + `bottom:${g.safeBottom}px;height:${footerH}px;line-height:${footerH - 4}px;`;
     this.header!.textContent = chrome.header;
     this.footer!.textContent = chrome.footer;
     const clip = this.flow!.parentElement as HTMLDivElement;
@@ -125,7 +126,7 @@ export class HtmlInCanvas {
       }
     }
     if (marks?.bookmark) {
-      const rb = ribbon(g.width);
+      const rb = ribbon(g.width, g.safeTop);
       html += `<div style="position:absolute;left:${rb.x}px;top:0;width:${rb.w}px;height:${rb.h}px;background:${BOOKMARK_COLOR};clip-path:polygon(0 0,100% 0,100% 100%,50% ${rb.h - rb.notch}px,0 100%)"></div>`;
     }
     this.marks!.innerHTML = html;

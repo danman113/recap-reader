@@ -1,4 +1,5 @@
 import { ZipArchive } from './zip';
+import { isStoryFileName, parseStory } from './story';
 
 export interface Chapter {
   title: string;
@@ -28,6 +29,7 @@ export async function loadBook(file: File): Promise<Book> {
   const name = file.name.toLowerCase();
   if (name.endsWith('.epub')) return loadEpub(await file.arrayBuffer());
   const text = await file.text();
+  if (isStoryFileName(name)) return loadStory(text);
   if (name.endsWith('.html') || name.endsWith('.htm') || name.endsWith('.xhtml')) {
     return loadHtml(text, file.name);
   }
@@ -190,6 +192,31 @@ async function rewriteMedia(root: Element, baseDir: string, blobUrl: (p: string)
     }
   }
   await Promise.all(jobs);
+}
+
+// ---------------------------------------------------------------- story (story.ts)
+
+/**
+ * A story fetched from a story site. Each chapter starts with its title as a heading, then the
+ * site's markup, sanitized like any other book's.
+ */
+export function loadStory(text: string): Book {
+  const story = parseStory(text);
+  const chapters = story.chapters.map((c, i) => {
+    const title = c.title.trim() || `Chapter ${i + 1}`;
+    const body = new DOMParser().parseFromString(c.html, 'text/html').body;
+    sanitize(body);
+    // Images would be fetched from the site by the reader itself: drop them (stories rarely have any).
+    body.querySelectorAll('img,picture,source,svg').forEach((el) => el.remove());
+    return { title, html: `<h2>${esc(title)}</h2>${body.innerHTML}` };
+  });
+  return {
+    title: story.title, author: story.author,
+    language: story.language || document.documentElement.lang || 'en',
+    chapters,
+    toc: chapters.map((c, i) => ({ title: c.title, chapter: i, depth: 0 })),
+    dispose() {},
+  };
 }
 
 // ---------------------------------------------------------------- HTML / TXT

@@ -38,6 +38,50 @@ Chrome's `chrome://flags/#unsafely-treat-insecure-origin-as-secure`.
 Pushing to `main` builds and deploys to GitHub Pages (`.github/workflows/deploy.yml`; enable Pages with
 source "GitHub Actions"). The build uses relative paths, so it works under `/recap-reader/` or any other path.
 
+## Android app (private use)
+
+A Capacitor shell around the same build (`capacitor.config.ts`, `android/`). It needs JDK 21 and the
+Android SDK in `~/Android/Sdk` (platform 36, build-tools 36), and `android/local.properties` pointing at it
+(`sdk.dir=/home/<you>/Android/Sdk`, not committed).
+
+```bash
+npm run android:apk    # web build + cap sync + gradle → android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Build in WSL, install from Windows: WSL has no USB passthrough, so use the Windows `adb.exe`
+(`adb.exe install -r android\app\build\outputs\apk\debug\app-debug.apk`). The back button closes the quiz,
+sheets, selection and library in turn, then sends the app to the background. The app registers no service
+worker; its files are inside the APK.
+
+The globe in the library opens fanfiction.net or Archive of Our Own in a second WebView (`StoryWebPlugin.java`, `src/storyweb.ts`).
+You browse there and solve Cloudflare's check yourself; the reader then runs scripts inside that view, so
+its requests carry the cookies the view earned. If a page in the view (even a hidden one) turns out to be the
+check, the view comes forward with a banner and hides again once it is solved. Pages can message the reader
+only from the allowed origins.
+
+On a story page, **Download** saves the story. The reader asks the page for one chapter at a time, about
+2.5 s apart (`src/capture.ts`); the page fetches that chapter's raw HTML from its own origin and reads it
+without running it (`src/capture-page.ts`), so the ad scripts that rewrite words on the live page never touch
+the book. It reads both the desktop (`www.`) and mobile (`m.`) layouts. The story opens after the first
+chapter and the browser hides while the rest download. Downloading a story that is already saved fetches
+only new chapters. A Cloudflare check mid-download brings the browser back to solve it, then carries on. If
+a page can't be read, "Copy details" copies an outline of its structure for diagnosis.
+
+On AO3 the page fetches the whole work in one request (`?view_full_work=true&view_adult=true`) and hands it
+over a batch of chapters at a time, with no wait between batches; chapter notes and the "Chapter Text"
+heading are left out. Works for registered users need you to log in to AO3 in the browser first. AO3's
+"Retry later" rate limit stops the download with a message.
+
+The app draws edge to edge, so pages keep the status and navigation bars clear: Capacitor reports their
+heights as `--safe-area-inset-*` CSS variables, which `--safe-top`/`--safe-bottom` in `style.css` fall back
+from to `env()`. The page layout measures them and lays out again when they change.
+
+Stories are stored as `.story.json` files (`src/story.ts`) under the site's story id (`ffn:<id>`, `ao3:<id>`) rather than
+a hash of their bytes, so new chapters update the same book and highlights, quiz cards and the reading
+position stay put. Every field of the page's replies is checked, chapter markup is sanitized and images are
+dropped. New chapters are appended to the open book in place. Stories are marked fiction without asking the
+model.
+
 ## HTML-in-Canvas
 
 Chrome's HTML-in-Canvas API is in origin trial. To use it for real users, register for the

@@ -3,3 +3,10 @@ dist
 *.local
 .vite
 *:Zone.Identifier
+
+# Capacitor Android: the project is committed, its builds and SDK path are not
+android/build/
+android/app/build/
+android/.gradle/
+android/local.properties
+android/app/src/main/assets/public/
