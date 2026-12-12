@@ -18,6 +18,7 @@ import { QuizUi } from './quiz/quiz-ui';
 import { recordAnswer } from './quiz/schedule';
 import { RECAP_GAP_MS, countReviewed, dailyCards, dailyCount, lastRead, markRead, recapCards } from './quiz/sessions';
 import { sampleBook } from './sample';
+import { enableSheetDrag } from './sheet-drag';
 
 interface Pos { chapter: number; page: number }
 
@@ -796,8 +797,8 @@ class Reader {
         <div class="progress-row"><input type="range" min="0" max="0" value="0" aria-label="Page in chapter"></div>
       </div>
       <div class="sheet-backdrop"></div>
-      <div class="sheet" data-sheet="settings"><div class="grip"></div><div class="body"></div></div>
-      <div class="sheet" data-sheet="toc"><div class="grip"></div>
+      <div class="sheet" data-sheet="settings"><div class="grip" aria-hidden="true"></div><div class="body"></div></div>
+      <div class="sheet" data-sheet="toc"><div class="grip" aria-hidden="true"></div>
         <div class="tabs" role="tablist">
           <button role="tab" data-tab="toc">Contents</button>
           <button role="tab" data-tab="highlights">Highlights</button>
@@ -805,7 +806,7 @@ class Reader {
         </div>
         <div class="toc"></div>
       </div>
-      <div class="sheet" data-sheet="note"><div class="grip"></div><div class="body"></div></div>
+      <div class="sheet" data-sheet="note"><div class="grip" aria-hidden="true"></div><div class="body"></div></div>
     `;
     this.root.appendChild(ui);
     // The bars overlay the page, so they stay out of the way until the reader taps the middle.
@@ -823,6 +824,7 @@ class Reader {
       if (tab) { this.tocTab = tab as Reader['tocTab']; this.renderToc(); }
     });
     $('.sheet-backdrop').addEventListener('click', () => this.closeSheets());
+    ui.querySelectorAll<HTMLElement>('.sheet').forEach((sheet) => enableSheetDrag(sheet, $('.sheet-backdrop'), () => this.closeSheets()));
     this.ui.slider.addEventListener('input', () => {
       this.show({ chapter: this.pos.chapter, page: this.snap(+this.ui.slider.value) });
     });
