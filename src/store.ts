@@ -106,7 +106,20 @@ export async function saveBook(file: File, book: Book, opts: SaveOptions = {}): 
   t.objectStore(META).put(meta, id);
   await new Promise<void>((resolve, reject) => { t.oncomplete = () => resolve(); t.onerror = () => reject(t.error); });
   localStorage.setItem('leaf.last', id);
+  keepStorage();
   return id;
+}
+
+/**
+ * Asks the browser not to clear the library when the device runs low on space (browsers may delete a site's
+ * storage unless it is marked persistent). Asked once a book has been saved rather than on load, since
+ * Firefox shows a prompt for it. Chrome decides without asking. In the Android app the data lives in the
+ * app's own storage either way.
+ */
+function keepStorage() {
+  const s = navigator.storage;
+  if (!s?.persist) return;
+  s.persisted().then((yes) => (yes ? true : s.persist())).catch(() => {});
 }
 
 export async function getFile(id: string): Promise<File | undefined> {

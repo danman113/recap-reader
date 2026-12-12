@@ -48,6 +48,20 @@ Android SDK in `~/Android/Sdk` (platform 36, build-tools 36), and `android/local
 npm run android:apk    # web build + cap sync + gradle → android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
+The build signs with the app's own key, named in `android/keystore.properties` (not in git):
+
+```properties
+storeFile=/home/<you>/.android/recap-reader.keystore
+storePassword=android
+keyAlias=androiddebugkey
+keyPassword=android
+```
+
+Keep a backup of that key file somewhere other than this machine. Android only installs an update signed
+with the same key as the installed app; the alternative is uninstalling, which deletes the app's library.
+The build stops if the key is missing rather than signing with a new one. (The current key is a copy of the
+debug key the first APKs were signed with, so those installs keep updating.)
+
 Build in WSL, install from Windows: WSL has no USB passthrough, so use the Windows `adb.exe`
 (`adb.exe install -r android\app\build\outputs\apk\debug\app-debug.apk`). The back button closes the quiz,
 sheets, selection and library in turn, then sends the app to the background. The app registers no service

@@ -1,5 +1,20 @@
 apply plugin: 'com.android.application'
 
+// The app's own signing key, named in android/keystore.properties (not in git; see README). Android only
+// installs an update signed with the same key as the installed app, and the alternative, uninstalling,
+// deletes the app's library. So the build stops when the key is missing, rather than signing with a new
+// debug key that Gradle would quietly generate.
+def keystorePropsFile = rootProject.file('keystore.properties')
+if (!keystorePropsFile.exists()) {
+    throw new GradleException("Missing android/keystore.properties: it names the app's signing key. See README, 'Android app'.")
+}
+def keystoreProps = new Properties()
+keystorePropsFile.withInputStream { keystoreProps.load(it) }
+def keystoreFile = file(keystoreProps['storeFile'])
+if (!keystoreFile.exists()) {
+    throw new GradleException("Signing key not found: ${keystoreFile}. Restore it from your backup; a new key cannot update the installed app.")
+}
+
 android {
     namespace = "com.danman113.recapreader"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -16,8 +31,20 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        recap {
+            storeFile keystoreFile
+            storePassword keystoreProps['storePassword']
+            keyAlias keystoreProps['keyAlias']
+            keyPassword keystoreProps['keyPassword']
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.recap
+        }
         release {
+            signingConfig signingConfigs.recap
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
