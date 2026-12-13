@@ -28,6 +28,9 @@ export interface Book {
 export async function loadBook(file: File): Promise<Book> {
   const name = file.name.toLowerCase();
   if (name.endsWith('.epub')) return loadEpub(await file.arrayBuffer());
+  // A zip under another name (apps sharing a file don't always keep its extension) can only be an EPUB here.
+  const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  if (head[0] === 0x50 && head[1] === 0x4b && head[2] === 3 && head[3] === 4) return loadEpub(await file.arrayBuffer());
   const text = await file.text();
   if (isStoryFileName(name)) return loadStory(text);
   if (name.endsWith('.html') || name.endsWith('.htm') || name.endsWith('.xhtml')) {

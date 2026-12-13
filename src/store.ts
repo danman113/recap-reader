@@ -31,6 +31,8 @@ export interface BookMeta {
   genreBy?: 'ai' | 'reader' | 'site';
   /** Where a story from a story site came from, for checking for new chapters. */
   source?: StorySource;
+  /** Chapters added by an update since the book was last open, shown in the library. */
+  newChapters?: number;
 }
 
 export type Genre = 'fiction' | 'nonfiction';
@@ -86,6 +88,12 @@ export interface SaveOptions {
   source?: StorySource;
   /** Genre known up front (story sites are fiction); the reader's own choice still wins. */
   genre?: Genre;
+  /**
+   * The reader has the book open (default). False for an update saved in the background: the book keeps
+   * its place in the library, the last-read book stays the same, and `newChapters` adds to its count.
+   */
+  touch?: boolean;
+  newChapters?: number;
 }
 
 export async function saveBook(file: File, book: Book, opts: SaveOptions = {}): Promise<string> {
@@ -94,18 +102,24 @@ export async function saveBook(file: File, book: Book, opts: SaveOptions = {}): 
   const existing = await getMeta(id);
   const rec: StoredBook = { id, name: file.name, type: file.type, data, added: existing?.added ?? Date.now() };
   const keepGenre = existing?.genreBy === 'reader' || !opts.genre;
+  const touch = opts.touch ?? true;
   const meta: BookMeta = {
     ...metaFor(rec, book),
     genre: keepGenre ? existing?.genre : opts.genre,
     genreBy: keepGenre ? existing?.genreBy : 'site',
     source: opts.source ?? existing?.source,
   };
+  if (!touch) {
+    meta.opened = existing?.opened ?? meta.opened;
+    const unread = (existing?.newChapters ?? 0) + (opts.newChapters ?? 0);
+    if (unread) meta.newChapters = unread;
+  }
   const db = await open();
   const t = db.transaction([FILES, META], 'readwrite');
   t.objectStore(FILES).put(rec, id);
   t.objectStore(META).put(meta, id);
   await new Promise<void>((resolve, reject) => { t.oncomplete = () => resolve(); t.onerror = () => reject(t.error); });
-  localStorage.setItem('leaf.last', id);
+  if (touch) localStorage.setItem('leaf.last', id);
   keepStorage();
   return id;
 }
@@ -150,7 +164,7 @@ export async function listBooks(): Promise<BookMeta[]> {
 export async function markOpened(id: string) {
   localStorage.setItem('leaf.last', id);
   const meta = await getMeta(id);
-  if (meta) await done((await store(META, 'readwrite')).put({ ...meta, opened: Date.now() }, id));
+  if (meta) await done((await store(META, 'readwrite')).put({ ...meta, opened: Date.now(), newChapters: undefined }, id));
 }
 
 export async function deleteBook(id: string) {

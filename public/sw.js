@@ -1,8 +1,8 @@
 // Offline support. The page itself is fetched network-first, so a new deploy shows up on the next
 // visit; hashed build assets and Google Fonts are cache-first (their URLs change when they do).
 // Paths are relative to this file, so the app works under any base path (e.g. GitHub Pages).
-const CACHE = 'recap-v2';
-const SHELL = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
+const CACHE = 'recap-v3';
+const SHELL = ['./', './index.html', './manifest.webmanifest', './favicon.png', './icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil((async () => {

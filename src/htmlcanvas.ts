@@ -1,5 +1,5 @@
 import type { ChapterLayout, PageChrome, PageMarks } from './layout';
-import { BOOKMARK_COLOR, flowStyle, footerHeight, ribbon } from './layout';
+import { BOOKMARK_COLOR, contentLeft, flowStyle, footerHeight, noteDotGap, ribbon } from './layout';
 import { fontStack } from './settings';
 
 /**
@@ -99,7 +99,9 @@ export class HtmlInCanvas {
     }
     const s = layout.settings;
     const t = layout.theme;
-    const chromeCss = `position:absolute;left:0;right:0;text-align:center;font:400 ${Math.max(11, Math.round(s.fontSize * 0.62))}px ${fontStack(s.font)};color:${t.muted};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 ${g.contentX}px;`;
+    const cx = contentLeft(g, index);
+    // Centred over the text column, which a side inset can push off the page's centre.
+    const chromeCss = `position:absolute;left:${cx}px;width:${g.contentW}px;text-align:center;font:400 ${Math.max(11, Math.round(s.fontSize * 0.62))}px ${fontStack(s.font)};color:${t.muted};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`;
     this.page.style.cssText = `position:absolute;left:0;top:0;width:${g.width}px;height:${g.height}px;background:${t.paper};overflow:hidden;pointer-events:none;user-select:none;-webkit-user-select:none;`;
     const headerH = g.contentY - g.safeTop, footerH = footerHeight(g);
     this.header!.style.cssText = chromeCss + `top:${g.safeTop}px;height:${headerH}px;line-height:${headerH + 4}px;`;
@@ -107,7 +109,7 @@ export class HtmlInCanvas {
     this.header!.textContent = chrome.header;
     this.footer!.textContent = chrome.footer;
     const clip = this.flow!.parentElement as HTMLDivElement;
-    clip.style.cssText = `position:absolute;left:${g.contentX}px;top:${g.contentY}px;width:${g.contentW}px;height:${g.contentH}px;overflow:hidden;`;
+    clip.style.cssText = `position:absolute;left:${cx}px;top:${g.contentY}px;width:${g.contentW}px;height:${g.contentH}px;overflow:hidden;`;
     if (this.currentLayout !== layout) {
       this.currentLayout = layout;
       this.flow!.setAttribute('style', flowStyle(g, s, t));
@@ -118,15 +120,15 @@ export class HtmlInCanvas {
     let html = '';
     for (const h of marks?.highlights ?? []) {
       for (const r of h.rects) {
-        html += `<div style="position:absolute;left:${g.contentX + r.x - 1.5}px;top:${g.contentY + r.y}px;width:${r.w + 3}px;height:${r.h}px;border-radius:3px;background:${h.color}"></div>`;
+        html += `<div style="position:absolute;left:${cx + r.x - 1.5}px;top:${g.contentY + r.y}px;width:${r.w + 3}px;height:${r.h}px;border-radius:3px;background:${h.color}"></div>`;
       }
       if (h.note && h.rects.length) {
         const r = h.rects[0];
-        html += `<div style="position:absolute;left:${g.contentX + g.contentW + Math.min(10, g.contentX / 2) - 3}px;top:${g.contentY + r.y + r.h / 2 - 3}px;width:6px;height:6px;border-radius:50%;background:${h.note}"></div>`;
+        html += `<div style="position:absolute;left:${cx + g.contentW + noteDotGap(g, index) - 3}px;top:${g.contentY + r.y + r.h / 2 - 3}px;width:6px;height:6px;border-radius:50%;background:${h.note}"></div>`;
       }
     }
     if (marks?.bookmark) {
-      const rb = ribbon(g.width, g.safeTop);
+      const rb = ribbon(g, index);
       html += `<div style="position:absolute;left:${rb.x}px;top:0;width:${rb.w}px;height:${rb.h}px;background:${BOOKMARK_COLOR};clip-path:polygon(0 0,100% 0,100% 100%,50% ${rb.h - rb.notch}px,0 100%)"></div>`;
     }
     this.marks!.innerHTML = html;

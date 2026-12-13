@@ -45,8 +45,14 @@ Android SDK in `~/Android/Sdk` (platform 36, build-tools 36), and `android/local
 (`sdk.dir=/home/<you>/Android/Sdk`, not committed).
 
 ```bash
-npm run android:apk    # web build + cap sync + gradle → android/app/build/outputs/apk/debug/app-debug.apk
+npm run android:apk      # web build + cap sync + gradle → android/app/build/outputs/apk/debug/app-debug.apk
+npm run android:release  # the same, release build → android/app/build/outputs/apk/release/app-release.apk
 ```
+
+Both builds are signed with the same key, so either installs over the other. The release build is smaller and
+can't be inspected from `chrome://inspect`. The version comes from git: `versionCode` is the number of
+commits (Android refuses to install a lower one over a higher one), and `versionName` is `package.json`'s
+version plus the commit, with `-dirty` for uncommitted changes. The settings sheet shows the same.
 
 The build signs with the app's own key, named in `android/keystore.properties` (not in git):
 
@@ -86,9 +92,36 @@ over a batch of chapters at a time, with no wait between batches; chapter notes 
 heading are left out. Works for registered users need you to log in to AO3 in the browser first. AO3's
 "Retry later" rate limit stops the download with a message.
 
-The app draws edge to edge, so pages keep the status and navigation bars clear: Capacitor reports their
-heights as `--safe-area-inset-*` CSS variables, which `--safe-top`/`--safe-bottom` in `style.css` fall back
-from to `env()`. The page layout measures them and lays out again when they change.
+The app draws edge to edge, so pages keep the status and navigation bars, and in landscape the camera cutout,
+clear: Capacitor reports them as `--safe-area-inset-*` CSS variables, which `--safe-top`/`-bottom`/`-left`/`-right`
+in `style.css` fall back from to `env()`. The page layout measures them and lays out again when they change.
+In a two-page spread only each page's outer edge meets the screen edge, so the two pages get mirrored
+margins (`contentLeft` in `src/layout.ts`).
+
+The launch screen and the first frame use the reader's paper colour, not a light screen before a dark
+theme: the app saves the theme natively (`AppShellPlugin.java`), picks the matching `Launch.*` splash theme for the
+next launch (Android 13+; older versions follow the system dark mode), and `MainActivity` paints the window
+and WebView in it. An inline script in `index.html` (added by `vite.config.ts`) sets the page's paper before
+the app's script loads.
+
+The icon is a drawing, `art/icon.png`. `scripts/icons.py` (needs Pillow) builds the Android launcher icons
+from it, including the monochrome layer Android 13+ uses for themed icons, and the web icons in `public/`;
+rerun it after changing the drawing. The launch screen shows the book without its tile.
+
+Other apps can hand things to the app (`AppShellPlugin.java`, `onIncoming` in `src/native.ts`):
+
+- **Open with** on an EPUB, HTML or text file, or **Share** on one, imports it. The file is copied into the app's
+  cache first (another app's permission to read it ends with the activity), and an EPUB is recognised by its
+  content when the name has no extension.
+- **Share** on a fanfiction.net or AO3 link: a story already in the library opens and is checked for new
+  chapters; a new one opens in the story browser and starts downloading. Tapped story links can open in the app
+  too, once enabled under the app's *Open by default › Add links* (the sites can't verify the app, so Android
+  leaves them off).
+
+**Check for new chapters** (the refresh button in the library, or a story's ⋯ menu) goes through the
+downloaded stories one site at a time in the hidden story browser, paced like downloads. It can be stopped by
+tapping the button again. A story you aren't reading gets the new chapters saved and an "N new" badge, and keeps
+its place in the library. The story you have open grows in place.
 
 Stories are stored as `.story.json` files (`src/story.ts`) under the site's story id (`ffn:<id>`, `ao3:<id>`) rather than
 a hash of their bytes, so new chapters update the same book and highlights, quiz cards and the reading

@@ -13,6 +13,8 @@ export interface Settings {
   maxLineWidth: number;  // px, caps the text column on wide screens
   theme: ThemeId;
   pages: PageLayout;
+  /** Version of the saved settings, for migrations (see loadSettings). */
+  v?: number;
 }
 
 export interface Theme {
@@ -26,6 +28,7 @@ export interface Theme {
   uiInk: string;
 }
 
+/** Paper colours are repeated in android/app/src/main/res/values/paper.xml (the launch screen). */
 export const THEMES: Record<ThemeId, Theme> = {
   light: { label: 'Light', paper: '#fbfaf7', ink: '#1d1d1b', muted: '#8b8880', back: '#f0eee8', ui: '#ffffff', uiInk: '#1d1d1b' },
   sepia: { label: 'Sepia', paper: '#f4ecd8', ink: '#3b2f22', muted: '#9a8a70', back: '#e9dfc6', ui: '#fbf5e6', uiInk: '#3b2f22' },
@@ -50,19 +53,24 @@ export const DEFAULTS: Settings = {
   font: 'Literata',
   fontSize: 19,
   lineHeight: 1.55,
-  align: 'justify',
+  align: 'left',
   hyphenate: true,
   marginX: 28,
   maxLineWidth: 680,
   theme: 'sepia',
   pages: 'auto',
+  v: 2,
 };
 
 const KEY = 'leaf.settings';   // original app name, kept so saved settings survive
 
 export function loadSettings(): Settings {
   try {
-    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Settings>;
+    // Text was justified by default before version 2, and every save stored the whole object, so a
+    // saved 'justify' usually means the old default rather than a choice: move it to the new default.
+    if (!saved.v && saved.align === 'justify') delete saved.align;
+    return { ...DEFAULTS, ...saved, v: DEFAULTS.v };
   } catch {
     return { ...DEFAULTS };
   }

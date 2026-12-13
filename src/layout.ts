@@ -11,7 +11,10 @@ import { type Settings, type Theme, fontStack } from './settings';
 export interface PageGeometry {
   width: number;       // CSS px, whole page
   height: number;
-  contentX: number;    // text column inside the page
+  /** Text column inside the page. In a spread this is the left page's; see contentLeft. */
+  contentX: number;
+  /** Left edge of the text column on the right page of a spread (the same as contentX otherwise). */
+  contentXRight: number;
   contentY: number;
   contentW: number;
   contentH: number;
@@ -19,23 +22,51 @@ export interface PageGeometry {
   /** Strips at the top and bottom covered by the status and navigation bars (edge-to-edge Android). */
   safeTop: number;
   safeBottom: number;
+  /** Strips at the left and right screen edges covered by a bar or the camera cutout (landscape). */
+  safeLeft: number;
+  safeRight: number;
+  /** Two pages side by side: even pages on the left half of the screen, odd ones on the right. */
+  spread: boolean;
 }
 
-export function computeGeometry(width: number, height: number, s: Settings, safe = { top: 0, bottom: 0 }): PageGeometry {
-  const contentW = Math.max(160, Math.min(width - s.marginX * 2, s.maxLineWidth));
+export interface SafeArea { top: number; bottom: number; left: number; right: number }
+
+/**
+ * `width` is one page's width: the screen's, or half of it in a spread. Text keeps clear of the parts of
+ * the screen a bar or cutout covers; in a spread only the outer edge of each page touches the screen's
+ * edge, so the two pages get mirrored margins (both columns the same width, as pagination needs).
+ */
+export function computeGeometry(width: number, height: number, s: Settings, safe: SafeArea = { top: 0, bottom: 0, left: 0, right: 0 }, spread = false): PageGeometry {
   const safeTop = Math.round(safe.top), safeBottom = Math.round(safe.bottom);
+  const safeLeft = Math.round(safe.left), safeRight = Math.round(safe.right);
+  // Width the text may use on the page; in a spread the wider inset applies to both pages.
+  const room = spread ? width - Math.max(safeLeft, safeRight) : width - safeLeft - safeRight;
+  const contentW = Math.floor(Math.max(160, Math.min(room - s.marginX * 2, s.maxLineWidth)));
   // The header and footer sit in these margins, inside the part of the page no bar covers.
   const top = Math.round(Math.max(40, s.fontSize * 2.4));
   const bottom = Math.round(Math.max(44, s.fontSize * 2.6));
+  // Centre the column in the uncovered part of each page.
+  const contentX = Math.round(safeLeft + ((spread ? width : width - safeRight) - safeLeft - contentW) / 2);
+  const contentXRight = spread ? Math.round((width - safeRight - contentW) / 2) : contentX;
   return {
     width, height,
-    contentX: Math.round((width - contentW) / 2),
+    contentX, contentXRight,
     contentY: safeTop + top,
-    contentW: Math.floor(contentW),
+    contentW,
     contentH: Math.floor(height - safeTop - top - bottom - safeBottom),
     gap: 64,
-    safeTop, safeBottom,
+    safeTop, safeBottom, safeLeft, safeRight, spread,
   };
+}
+
+/** Left edge of the text column on page `index` (spreads mirror their margins). */
+export function contentLeft(g: PageGeometry, index: number) {
+  return g.spread && index % 2 === 1 ? g.contentXRight : g.contentX;
+}
+
+/** Inset at the page's right edge: the screen's right inset, unless the page is the left one of a spread. */
+function rightInset(g: PageGeometry, index: number) {
+  return !g.spread || index % 2 === 1 ? g.safeRight : 0;
 }
 
 /** Height of the footer margin: below the text, above the navigation bar. */
@@ -339,9 +370,10 @@ export function rasterizePage(
   ctx.fillStyle = theme.paper;
   ctx.fillRect(0, 0, g.width, g.height);
 
-  drawChrome(ctx, layout, chrome);
+  const cx = contentLeft(g, index);
+  drawChrome(ctx, layout, chrome, cx);
   if (marks?.bookmark) {
-    const rb = ribbon(g.width, g.safeTop);
+    const rb = ribbon(g, index);
     ctx.fillStyle = BOOKMARK_COLOR;
     ctx.beginPath();
     ctx.moveTo(rb.x, 0); ctx.lineTo(rb.x + rb.w, 0); ctx.lineTo(rb.x + rb.w, rb.h);
@@ -352,7 +384,7 @@ export function rasterizePage(
   const page = layout.pages[index];
   if (!page) return;
   ctx.save();
-  ctx.translate(g.contentX, g.contentY);
+  ctx.translate(cx, g.contentY);
   for (const h of marks?.highlights ?? []) {
     ctx.fillStyle = h.color;
     for (const r of h.rects) roundRect(ctx, r.x - 1.5, r.y, r.w + 3, r.h, 3);
@@ -360,7 +392,7 @@ export function rasterizePage(
       const r = h.rects[0];
       ctx.fillStyle = h.note;
       ctx.beginPath();
-      ctx.arc(g.contentW + Math.min(10, g.contentX / 2), r.y + r.h / 2, 3, 0, Math.PI * 2);
+      ctx.arc(g.contentW + noteDotGap(g, index), r.y + r.h / 2, 3, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -391,8 +423,14 @@ export function rasterizePage(
 export const BOOKMARK_COLOR = '#c2453a';
 
 /** Bookmark ribbon hanging from the top edge (longer by the status bar it hangs behind), in page coordinates. */
-export function ribbon(pageWidth: number, safeTop = 0) {
-  return { x: pageWidth - 46, w: 18, h: 34 + safeTop, notch: 7 };
+export function ribbon(g: PageGeometry, index: number) {
+  return { x: g.width - rightInset(g, index) - 46, w: 18, h: 34 + g.safeTop, notch: 7 };
+}
+
+/** Distance from the text column's right edge to the dot that marks a note, in the margin. */
+export function noteDotGap(g: PageGeometry, index: number) {
+  const margin = g.width - rightInset(g, index) - contentLeft(g, index) - g.contentW;
+  return Math.min(10, margin / 2);
 }
 
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -401,7 +439,8 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.fill();
 }
 
-function drawChrome(ctx: CanvasRenderingContext2D, layout: ChapterLayout, chrome: PageChrome) {
+/** Header and footer, centred over the text column (`cx` is its left edge). */
+function drawChrome(ctx: CanvasRenderingContext2D, layout: ChapterLayout, chrome: PageChrome, cx: number) {
   const g = layout.geo;
   const s = layout.settings;
   const size = Math.max(11, Math.round(s.fontSize * 0.62));
@@ -409,8 +448,9 @@ function drawChrome(ctx: CanvasRenderingContext2D, layout: ChapterLayout, chrome
   ctx.fillStyle = layout.theme.muted;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(ellipsize(ctx, chrome.header, g.contentW), g.width / 2, g.safeTop + (g.contentY - g.safeTop) / 2 + 2);
-  ctx.fillText(chrome.footer, g.width / 2, g.height - g.safeBottom - footerHeight(g) / 2 - 2);
+  const mid = cx + g.contentW / 2;
+  ctx.fillText(ellipsize(ctx, chrome.header, g.contentW), mid, g.safeTop + (g.contentY - g.safeTop) / 2 + 2);
+  ctx.fillText(chrome.footer, mid, g.height - g.safeBottom - footerHeight(g) / 2 - 2);
   ctx.textAlign = 'start';
 }
 

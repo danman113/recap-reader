@@ -7,10 +7,10 @@ const config: CapacitorConfig = {
   appId: 'com.danman113.recapreader',
   appName: 'Recap Reader',
   webDir: 'dist',
-  // Paper colour of the default theme, so launch does not flash white.
-  backgroundColor: '#f7f3ea',
+  // Paper colour of the default (sepia) theme; MainActivity switches to the saved theme's.
+  backgroundColor: '#f4ecd8',
   android: {
-    backgroundColor: '#f7f3ea',
+    backgroundColor: '#f4ecd8',
   },
 };
 

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The reader themes' paper colours (THEMES in src/settings.ts), for the launch screen. -->
+    <color name="paper_light">#fbfaf7</color>
+    <color name="paper_sepia">#f4ecd8</color>
+    <color name="paper_gray">#5a5d61</color>
+    <color name="paper_dark">#1e1f21</color>
+    <color name="paper_black">#000000</color>
+    <!-- Before the reader has chosen a launch theme (and on Android 12 and older, always): the default
+         theme, or a dark one when the phone is in dark mode (values-night/paper.xml). -->
+    <color name="launch_paper">@color/paper_sepia</color>
+</resources>

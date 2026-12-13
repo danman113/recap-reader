@@ -16,7 +16,29 @@
     </style>
 
 
+    <!-- Launch screen: the app icon on the reader's paper colour. AppShellPlugin picks one of the
+         Launch.* themes below for the next launch (Android 13+); MainActivity then keeps the window and
+         WebView in that colour until the reader draws. -->
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
-        <item name="android:background">@drawable/splash</item>
+        <item name="windowSplashScreenBackground">@color/launch_paper</item>
+        <!-- The book alone, without the icon's sepia tile, so it sits straight on the paper colour. -->
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
+    </style>
+
+    <style name="Launch.Light" parent="AppTheme.NoActionBarLaunch">
+        <item name="windowSplashScreenBackground">@color/paper_light</item>
+    </style>
+    <style name="Launch.Sepia" parent="AppTheme.NoActionBarLaunch">
+        <item name="windowSplashScreenBackground">@color/paper_sepia</item>
+    </style>
+    <style name="Launch.Gray" parent="AppTheme.NoActionBarLaunch">
+        <item name="windowSplashScreenBackground">@color/paper_gray</item>
+    </style>
+    <style name="Launch.Dark" parent="AppTheme.NoActionBarLaunch">
+        <item name="windowSplashScreenBackground">@color/paper_dark</item>
+    </style>
+    <style name="Launch.Black" parent="AppTheme.NoActionBarLaunch">
+        <item name="windowSplashScreenBackground">@color/paper_black</item>
     </style>
 </resources>

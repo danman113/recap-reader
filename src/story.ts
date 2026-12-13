@@ -93,6 +93,21 @@ export function storyAt(url: string): { site: StorySite; storyId: string } | nul
   return null;
 }
 
+/**
+ * The first link to a story site in shared text ("Title by Author https://…"), as a URL the story
+ * browser accepts: https, and fanfiction.net's bare domain moved to www. Null if there is none.
+ */
+export function siteLinkIn(text: string): string | null {
+  for (const [raw] of text.matchAll(/https?:\/\/[^\s<>"']+/g)) {
+    let u: URL;
+    try { u = new URL(raw.replace(/[).,;!?]+$/, '')); } catch { continue; }
+    u.protocol = 'https:';
+    if (u.hostname === 'fanfiction.net') u.hostname = 'www.fanfiction.net';
+    if (ALL_STORY_ORIGINS.includes(u.origin)) return u.href;
+  }
+  return null;
+}
+
 const LIMITS = { text: 300, summary: 4000, html: 4_000_000, chapters: 5000 };
 
 export function storyBookId(site: StorySite, storyId: string) {

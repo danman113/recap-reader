@@ -11,8 +11,8 @@
 import { captureScript } from './capture-page';
 import { storyBookId, type StoryChapter, type StoryInfo, type StoryMessage, type StorySite } from './story';
 
-/** Seconds between chapter requests. */
-const PACE_MS = 2500;
+/** Time between requests that reach the site. */
+export const PACE_MS = 2500;
 /** Chapters saved together after the first (each save rewrites the story file). */
 const BATCH = 5;
 const REPLY_TIMEOUT_MS = 60_000;
@@ -34,6 +34,15 @@ export interface CaptureHost {
   status(text: string, notify: boolean): void;
   /** The download stopped. `outline` describes a page that could not be read. */
   failed(text: string, outline?: string): void;
+}
+
+export interface CaptureResult {
+  /** New chapters saved. */
+  added: number;
+  /** Why the download stopped early, if it did. */
+  error?: string;
+  /** It was cancelled (or replaced by another download). */
+  cancelled?: boolean;
 }
 
 export class StoryCapture {
@@ -59,36 +68,39 @@ export class StoryCapture {
 
   /**
    * Downloads the story's chapters that are not stored yet, starting with the last stored one (to learn
-   * how many there are now). `open` opens the story as soon as there is something to read.
+   * how many there are now). `open` opens the story as soon as there is something to read. `quiet` (an
+   * update check going through many stories) reports neither the result nor a failure to the host, only
+   * in the returned result; a Cloudflare check is still shown, since nothing goes on without it.
    */
-  async start(site: StorySite, storyId: string, open: boolean) {
+  async start(site: StorySite, storyId: string, open: boolean, quiet = false): Promise<CaptureResult> {
     const run = ++this.run;
     this.downloading = storyBookId(site, storyId);
     const live = () => run === this.run;
+    let added = 0;
+    const fail = (text: string, outline?: string): CaptureResult => {
+      if (!quiet) this.host.failed(text, outline);
+      return { added, error: text };
+    };
     try {
       const stored = await this.host.storedChapters(site, storyId);
       let i = Math.max(0, stored - 1);
       let info: StoryInfo | undefined;
       let batch = new Map<number, StoryChapter>();
       let saves = 0;
-      let added = 0;
       // The first request of a download, and the first after the page reloaded, reads the site afresh.
       let fresh = true;
       for (;;) {
-        if (!live()) return;
+        if (!live()) return { added, cancelled: true };
         this.host.status(`Downloading chapter ${i + 1}${info ? ` of ${info.chapterCount}` : ''}…`, false);
         const reply = await this.request(site, storyId, i, fresh);
-        if (!live()) return;
+        if (!live()) return { added, cancelled: true };
         if (reply.type === 'challenge') {
           this.host.status('Cloudflare is checking this browser. Complete the check to continue.', false);
           await this.host.browser.solve(reply.url);
           fresh = true;
           continue;
         }
-        if (reply.type === 'error') {
-          this.host.failed(`Could not read chapter ${i + 1}: ${reply.message}`, reply.outline);
-          return;
-        }
+        if (reply.type === 'error') return fail(`Could not read chapter ${i + 1}: ${reply.message}`, reply.outline);
         fresh = false;
         if (reply.info.site !== site || reply.info.storyId !== storyId || reply.chapters.some((c, k) => c.index !== i + k)) {
           throw new Error('The page answered for another chapter');
@@ -108,9 +120,11 @@ export class StoryCapture {
         // Space requests that reach the site like a person reading; chapters the page already has need no wait.
         if (reply.fetched) await new Promise((r) => setTimeout(r, PACE_MS));
       }
-      this.host.status(added ? `Downloaded ${added} chapter${added === 1 ? '' : 's'}` : 'No new chapters', true);
+      this.host.status(added ? `Downloaded ${added} chapter${added === 1 ? '' : 's'}` : 'No new chapters', !quiet);
+      return { added };
     } catch (err) {
-      if (live()) this.host.failed(`Download stopped: ${(err as Error).message}`);
+      if (!live()) return { added, cancelled: true };
+      return fail(`Download stopped: ${(err as Error).message}`);
     } finally {
       if (live()) this.downloading = null;
     }

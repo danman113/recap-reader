@@ -54,7 +54,8 @@ export class StoryBrowser {
   private challenge = false;
   private ready?: Promise<void>;
   private waiters: { resolve(): void; reject(e: Error): void }[] = [];
-  private loadWaiters: (() => void)[] = [];
+  /** Waiting for the next page load to finish (resolve) or fail (reject). */
+  private loadWaiters: { resolve(): void; reject(e: Error): void }[] = [];
   url = '';
 
   constructor(private origins: string[], private on: StoryBrowserEvents = {}) {}
@@ -92,10 +93,35 @@ export class StoryBrowser {
    * the view instead).
    */
   async solve(url: string) {
-    const loaded = new Promise<void>((resolve) => this.loadWaiters.push(resolve));
+    const loaded = this.nextLoad();
     await StoryWeb.load({ url });
     await loaded;
     await this.untilClear();
+  }
+
+  /**
+   * Loads `url` in the hidden view (creating it if needed) and resolves once it has loaded with no
+   * Cloudflare check pending, so scripts can run on that site. Background work starts with this.
+   */
+  async visit(url: string) {
+    const loaded = this.nextLoad();
+    await this.background(url);
+    await loaded;
+    await this.untilClear();
+  }
+
+  /** True while the person is browsing in the view. */
+  get isBrowsing() { return this.browsing; }
+
+  private nextLoad() {
+    return new Promise<void>((resolve, reject) => {
+      const w = { resolve, reject };
+      this.loadWaiters.push(w);
+      setTimeout(() => {
+        const i = this.loadWaiters.indexOf(w);
+        if (i >= 0) { this.loadWaiters.splice(i, 1); reject(new Error('The site did not load')); }
+      }, 45_000);
+    });
   }
 
   async close() {
@@ -118,6 +144,9 @@ export class StoryBrowser {
   private listen() {
     this.ready ??= (async () => {
       await StoryWeb.addListener('pageLoaded', (ev) => { this.pageLoaded(ev.url, ev.title); });
+      await StoryWeb.addListener('loadError', (ev) => {
+        for (const w of this.loadWaiters.splice(0)) w.reject(new Error(`Could not load the site (${ev.description})`));
+      });
       await StoryWeb.addListener('message', (ev) => this.on.message?.(ev.data, ev.origin));
       await StoryWeb.addListener('action', () => this.on.action?.());
       await StoryWeb.addListener('closed', () => this.closed());
@@ -139,7 +168,7 @@ export class StoryBrowser {
       for (const w of this.waiters.splice(0)) w.resolve();
     }
     if (!isChallenge) this.on.page?.(url, title);
-    for (const f of this.loadWaiters.splice(0)) f();
+    for (const w of this.loadWaiters.splice(0)) w.resolve();
   }
 
   private closed() {

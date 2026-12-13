@@ -15,6 +15,22 @@ if (!keystoreFile.exists()) {
     throw new GradleException("Signing key not found: ${keystoreFile}. Restore it from your backup; a new key cannot update the installed app.")
 }
 
+// Version from the repository: versionCode is the number of commits, so every build of a later commit
+// installs over an earlier one (Android refuses a lower versionCode); versionName is package.json's
+// version and the commit ("-dirty" with uncommitted changes), as the settings sheet shows it.
+def gitOutput = { String... args ->
+    try {
+        def p = (['git'] + args.toList()).execute(null, rootProject.projectDir)
+        def out = p.text.trim()
+        return p.waitFor() == 0 && out ? out : null
+    } catch (Exception ignored) {
+        return null
+    }
+}
+def commitCount = gitOutput('rev-list', '--count', 'HEAD')
+def commitSha = gitOutput('describe', '--always', '--dirty', '--abbrev=7')
+def packageVersion = new groovy.json.JsonSlurper().parse(rootProject.file('../package.json')).version
+
 android {
     namespace = "com.danman113.recapreader"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -22,8 +38,8 @@ android {
         applicationId "com.danman113.recapreader"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode commitCount ? commitCount.toInteger() : 1
+        versionName commitSha ? "${packageVersion} (${commitSha})" : packageVersion
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

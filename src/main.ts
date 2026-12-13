@@ -1,6 +1,6 @@
 import './style.css';
 import { chapterTextLengths, loadBook, loadStory, type Book } from './book';
-import { ChapterLayout, computeGeometry, rasterizePage, type PageChrome, type PageMarks, type Rect } from './layout';
+import { ChapterLayout, computeGeometry, contentLeft, rasterizePage, type PageChrome, type PageMarks, type Rect, type SafeArea } from './layout';
 import { CurlRenderer, foldFromDrag, type FlatPage, type Fold, type Sheet } from './curl';
 import { HtmlInCanvas } from './htmlcanvas';
 import { Spring2D, VelocityTracker } from './gesture';
@@ -19,12 +19,12 @@ import { recordAnswer } from './quiz/schedule';
 import { RECAP_GAP_MS, countReviewed, dailyCards, dailyCount, lastRead, markRead, recapCards } from './quiz/sessions';
 import { sampleBook } from './sample';
 import { enableSheetDrag } from './sheet-drag';
-import { barsForPaper, isNative, onBackButton } from './native';
+import { barsForPaper, isNative, onBackButton, onIncoming, rememberPaper, type Incoming } from './native';
 import { StoryBrowser, canBrowseStories } from './storyweb';
-import { StoryCapture, type CaptureBrowser } from './capture';
+import { PACE_MS, StoryCapture, type CaptureBrowser } from './capture';
 import {
-  ALL_STORY_ORIGINS, SITES, mergeStory, parseStory, parseStoryMessage, storyAt, storyBookId, storyFile, storySource,
-  type StoryChapter, type StoryInfo,
+  ALL_STORY_ORIGINS, SITES, mergeStory, parseStory, parseStoryMessage, siteLinkIn, storyAt, storyBookId, storyFile, storySource,
+  type StoryChapter, type StoryInfo, type StorySite,
 } from './story';
 
 interface Pos { chapter: number; page: number }
@@ -146,6 +146,10 @@ class Reader {
   private storyOutline: string | null = null;
   /** Story imports run one at a time, so batches of chapters can't overwrite each other. */
   private storyQueue: Promise<unknown> = Promise.resolve();
+  /** A shared story link opened in the story browser: download it as soon as its page has loaded. */
+  private autoDownload: string | null = null;
+  /** The check for new chapters in progress; `stop` ends it after the current story. */
+  private checking: { stop: boolean } | null = null;
   /** The quiz on screen is the daily review (counts toward today's limit). */
   private quizIsDaily = false;
   private frameRequested = false;
@@ -182,6 +186,7 @@ class Reader {
       browse: this.stories ? (site) => {
         this.stories!.browse(SITES[site].home).catch((err) => toast(`Could not open ${SITES[site].name}: ${(err as Error).message}`));
       } : undefined,
+      checkStories: this.stories ? (ids) => this.checkStories(ids) : undefined,
     });
     this.selUi = new SelectionUi(root, {
       color: (c) => this.applyHighlight(c),
@@ -251,6 +256,13 @@ class Reader {
     const b = this.stories!;
     this.storyOutline = null;
     const at = storyAt(url);
+    const wanted = this.autoDownload;
+    this.autoDownload = null;
+    if (wanted && at && storyBookId(at.site, at.storyId) === wanted && !this.capture.downloading) {
+      b.setAction().catch(() => {});
+      this.capture.start(at.site, at.storyId, true);
+      return;
+    }
     if (!this.capture.downloading) b.setBanner().catch(() => {});
     b.setAction(at && this.capture.downloading !== storyBookId(at.site, at.storyId) ? 'Download' : undefined).catch(() => {});
   }
@@ -283,12 +295,19 @@ class Reader {
       if (!story.chapters.length) return;
       const file = storyFile(story);
       const book = loadStory(await file.text());
-      await saveBook(file, book, { id, source: storySource(story), genre: 'fiction' });
-      if (this.bookId === id) {
+      const isOpen = this.bookId === id;
+      const show = !isOpen && (open ?? !old);
+      // An update to a story that is not open is saved in the background and counted as new chapters.
+      await saveBook(file, book, {
+        id, source: storySource(story), genre: 'fiction',
+        touch: isOpen || show || !old,
+        newChapters: Math.max(0, story.chapters.length - (old?.chapters.length ?? 0)),
+      });
+      if (isOpen) {
         if (Math.min(...chapters.keys()) >= this.book.chapters.length) this.appendChapters(book);
         // An earlier chapter changed: reload, which keeps the reading position.
         else await this.open(book, id);
-      } else if (open ?? !old) {
+      } else if (show) {
         // Start reading while the rest download in the (now hidden) story browser.
         await this.open(book, id);
         this.library.hide();
@@ -299,6 +318,106 @@ class Reader {
     const job = this.storyQueue.then(run);
     this.storyQueue = job.catch(() => {});
     return job;
+  }
+
+  /**
+   * A link another app shared (or a tapped story link). A story already in the library opens and is
+   * checked for new chapters; a new one opens in the story browser and downloads once its page loads.
+   */
+  async openStoryLink(text: string) {
+    const b = this.stories;
+    const url = siteLinkIn(text);
+    if (!b || !url) { toast('Share a fanfiction.net or AO3 story link to download it'); return; }
+    // The story browser is needed now: stop a check for new chapters.
+    if (this.checking) this.checkStories();
+    if (this.capture.downloading) { toast('Wait for the current download to finish'); return; }
+    const at = storyAt(url);
+    if (!at) { await b.browse(url); return; }
+    const id = storyBookId(at.site, at.storyId);
+    if (await getMeta(id)) {
+      await b.close();
+      this.closeSheets();
+      await this.openStored(id);
+      this.checkStories([id]);
+      return;
+    }
+    this.autoDownload = id;
+    await b.browse(url);
+  }
+
+  /** Something another app sent: a book file to import, or a story link. */
+  async receiveIncoming(item: Incoming) {
+    if (item.kind === 'error') toast(item.message);
+    else if (item.kind === 'file') await this.importFile(item.file);
+    else await this.openStoryLink(item.text);
+  }
+
+  /** Starts a check for new chapters (of `ids`, or of every downloaded story), or stops the one running. */
+  private checkStories(ids?: string[]) {
+    if (this.checking) {
+      this.checking.stop = true;
+      this.capture.cancel();
+      return;
+    }
+    this.runCheck(ids).catch((err) => toast(`Check stopped: ${(err as Error).message}`));
+  }
+
+  /**
+   * Asks each story's site for chapters past the stored ones, one story at a time, in the hidden story
+   * browser and paced like the downloads. Stories that are not open get the new chapters saved and a
+   * badge in the library; the open one grows in place.
+   */
+  private async runCheck(ids?: string[]) {
+    if (!this.stories) return;
+    if (this.capture.downloading) { toast('Wait for the current download to finish'); return; }
+    const stories = (await listBooks()).filter((m) => m.source && (!ids || ids.includes(m.id)));
+    if (!stories.length) return;
+    // One site at a time, so the browser loads each site once (sort is stable: recent first within a site).
+    stories.sort((a, b) => a.source!.site.localeCompare(b.source!.site));
+    const run = { stop: false };
+    this.checking = run;
+    let updated = 0, added = 0, failed = 0;
+    try {
+      for (let i = 0; i < stories.length && !run.stop; i++) {
+        const m = stories[i], src = m.source!;
+        this.library.setChecking(stories.length > 1 ? `Checking ${i + 1} of ${stories.length} · ${m.title}` : `Checking ${m.title}…`);
+        if (i > 0) await new Promise((r) => setTimeout(r, PACE_MS));
+        if (run.stop) break;
+        let error: string | undefined;
+        try {
+          await this.onSite(src.site);
+          const r = await this.capture.start(src.site, src.storyId, false, true);
+          if (r.cancelled) break;
+          if (r.added) { updated++; added += r.added; }
+          error = r.error;
+        } catch (err) {
+          error = (err as Error).message;
+        }
+        if (error) {
+          console.warn('[stories] check failed', m.id, error);
+          failed++;
+          // The person closed a Cloudflare check: the rest would only ask again.
+          if (/Cloudflare check/.test(error)) { run.stop = true; break; }
+        }
+      }
+    } finally {
+      this.checking = null;
+      this.library.setChecking(null);
+    }
+    const found = updated
+      ? `${added} new chapter${added === 1 ? '' : 's'}${stories.length > 1 ? ` in ${updated} ${updated === 1 ? 'story' : 'stories'}` : ''}`
+      : run.stop ? '' : 'No new chapters';
+    toast([run.stop ? 'Stopped' : '', found, failed ? `${failed} could not be checked` : ''].filter(Boolean).join(' · '));
+    if (this.library.isOpen) await this.openLibrary();
+  }
+
+  /** Makes sure the story browser has a page of `site` loaded, so the download script can run there. */
+  private async onSite(site: StorySite) {
+    const b = this.stories!;
+    let here = '';
+    try { here = new URL(b.url).origin; } catch { /* nothing loaded yet */ }
+    if (SITES[site].origins.includes(here) && !b.challenged) return;
+    await b.visit(SITES[site].home);
   }
 
   /** New chapters at the end of the open book, without disturbing the page on screen. */
@@ -312,31 +431,42 @@ class Reader {
 
   private geometry() {
     const W = window.innerWidth;
-    return computeGeometry(this.spread ? Math.floor(W / 2) : W, window.innerHeight, this.settings, this.safe);
+    return computeGeometry(this.spread ? Math.floor(W / 2) : W, window.innerHeight, this.settings, this.safe, this.spread);
   }
 
-  /** Status and navigation bar heights the pages keep clear of (the app draws edge to edge on Android). */
-  private safe = { top: 0, bottom: 0 };
+  /**
+   * Edges of the screen the pages keep text clear of: the status and navigation bars, and in landscape the
+   * camera cutout or a side navigation bar (the app draws edge to edge on Android).
+   */
+  private safe: SafeArea = { top: 0, bottom: 0, left: 0, right: 0 };
 
   /**
-   * Measures the bars through an invisible element sized by the --safe-top/--safe-bottom CSS variables
-   * (style.css), and lays out again whenever they change: Capacitor sets them after load and on rotation.
+   * Measures the insets through an invisible element sized by the --safe-* CSS variables (style.css), and
+   * lays out again whenever they change: Capacitor sets them after load and on rotation.
    */
   private watchSafeArea() {
-    const probe = document.createElement('div');
-    probe.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:var(--safe-top);padding-bottom:var(--safe-bottom);visibility:hidden;pointer-events:none;box-sizing:content-box';
-    document.body.appendChild(probe);
+    // Two boxes, so that insets swapping sides (turning the phone from one landscape to the other)
+    // still changes a size the observer sees.
+    const probe = (w: string, h: string) => {
+      const el = document.createElement('div');
+      el.style.cssText = `position:fixed;left:0;top:0;width:var(${w});height:var(${h});visibility:hidden;pointer-events:none`;
+      document.body.appendChild(el);
+      return el;
+    };
+    const topLeft = probe('--safe-left', '--safe-top'), bottomRight = probe('--safe-right', '--safe-bottom');
     const read = () => {
-      const cs = getComputedStyle(probe);
-      const next = { top: parseFloat(cs.height) || 0, bottom: parseFloat(cs.paddingBottom) || 0 };
-      if (next.top === this.safe.top && next.bottom === this.safe.bottom) return false;
+      const a = topLeft.getBoundingClientRect(), b = bottomRight.getBoundingClientRect();
+      const next: SafeArea = { top: a.height, bottom: b.height, left: a.width, right: b.width };
+      const old = this.safe;
+      if (next.top === old.top && next.bottom === old.bottom && next.left === old.left && next.right === old.right) return false;
       this.safe = next;
       return true;
     };
     read();
     const later = debounce(() => { if (read() && this.book) this.relayout(); }, 100);
-    // The border box holds both: the height is the top bar, the padding the bottom one.
-    new ResizeObserver(later).observe(probe, { box: 'border-box' });
+    const ro = new ResizeObserver(later);
+    ro.observe(topLeft);
+    ro.observe(bottomRight);
   }
 
   private wantSpread() {
@@ -1156,7 +1286,7 @@ class Reader {
   /** Page and content coordinates of a screen point (relative to `page` if given). */
   private toContent(x: number, y: number, page = this.spread && x >= this.W / 2 ? this.pos.page + 1 : this.pos.page) {
     const g = this.shownLayout!.geo;
-    return { page, x: x - this.pageOriginX(page) - g.contentX, y: y - g.contentY };
+    return { page, x: x - this.pageOriginX(page) - contentLeft(g, page), y: y - g.contentY };
   }
 
   private highlightAt(x: number, y: number): { a: Annotation; page: number } | null {
@@ -1232,7 +1362,7 @@ class Reader {
     if (!sel) return;
     const { start, end } = this.selRange();
     const g = sel.layout.geo;
-    const ox = this.pageOriginX(sel.page) + g.contentX;
+    const ox = this.pageOriginX(sel.page) + contentLeft(g, sel.page);
     const rects: Rect[] = sel.layout.rectsFor(sel.page, start, end).map((r) => ({ ...r, x: r.x + ox, y: r.y + g.contentY }));
     this.selUi.show({ rects, existing: sel.existing, popup });
   }
@@ -1315,6 +1445,7 @@ class Reader {
         `<button data-theme="${id}" class="${id === s.theme ? 'on' : ''}" style="background:${THEMES[id].paper};color:${THEMES[id].ink}" aria-label="${THEMES[id].label}">Aa</button>`).join('')}</div></div>
       <div class="row"><label></label><button class="icon-btn" style="width:auto;padding:0 12px;font:500 13px system-ui" data-reset>Reset to defaults</button></div>
       <div class="ai-panel"></div>
+      <p class="app-version">Recap Reader ${escapeHtml(__APP_VERSION__)}</p>
     `;
     this.aiPanelOff?.();
     this.aiPanelOff = mountAiPanel(body.querySelector('.ai-panel')!, this.ai);
@@ -1379,6 +1510,7 @@ class Reader {
     r.setProperty('--muted', t.muted);
     document.querySelector('meta[name=theme-color]')?.setAttribute('content', t.paper);
     barsForPaper(t.paper);
+    rememberPaper(this.settings.theme, t.paper);
   }
 
   private async updateProgress() {
@@ -1460,6 +1592,8 @@ async function boot() {
     if (!wantSample && (await listBooks()).length) await reader.openLibrary();
   }
   onBackButton(() => reader.back());
+  // Files and links other apps sent, including the one that launched the app.
+  onIncoming((item) => reader.receiveIncoming(item));
   // The Android app ships its files inside the APK, so it needs no offline cache.
   if (import.meta.env.PROD && !isNative && 'serviceWorker' in navigator) navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
 }
